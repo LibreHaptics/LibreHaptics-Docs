@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 3,
+  "id": "standalone-MyPort",
+  "name": "MyPort VR (Quest Standalone)",
+  "version": "1.0.0",
+  "author": "TwojNick",
+  "description": "Natywna integracja LibreHaptics ABI v1.1+ dla MyPort VR: kierunkowe obrażenia 3D, odrzut broni, eksplozje i bicie serca.",
+  "protocols": ["LH Native"],
+  "categories": ["standalone"],
+  "targets": {
+    "standalone": {
+      "androidPackageName": "com.example.myportvr",
+      "launchAfterInstall": true,
+      "requiredGameDataPaths": [
+        "/sdcard/myport/base"
+      ],
+      "detection": {
+        "matchMode": "all",
+        "versionSource": "apk",
+        "rules": [
+          {
+            "type": "apk",
+            "packageName": "com.example.myportvr"
+          }
+        ]
+      },
+      "install": {
+        "steps": [
+          {
+            "kind": "apk",
+            "fileName": "MyPortVR-1.0.0-arm64.apk",
+            "assetPattern": "MyPortVR-*-arm64.apk",
+            "downloadUrl": "",
+            "sha256": "",
+            "requiresUninstallOnSignatureMismatch": true
+          }
+        ]
+      },
+      "uninstall": {
+        "uninstallApk": true,
+        "removeLocalPack": true,
+        "deleteTrackedFiles": true,
+        "preservePaths": [
+          "/sdcard/myport"
+        ]
+      }
+    }
+  }
+}

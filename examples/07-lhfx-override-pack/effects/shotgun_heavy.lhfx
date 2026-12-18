@@ -1,0 +1,63 @@
+{
+  "lhfx_version": "1.1",
+  "metadata": {
+    "id": "M3Shotgun",
+    "name": "M3 12-Gauge Heavy Kick",
+    "author": "LibreHaptics Community",
+    "version": "1.0.0",
+    "priority": 9,
+    "target_bus": "WEAPON_RECOIL",
+    "tags": ["weapon", "shotgun", "recoil", "hybrid"]
+  },
+  "spatial": {
+    "mode": "tcs_point",
+    "default_position": null,
+    "spread_radius": 1.15,
+    "attenuation_curve": "gaussian"
+  },
+  "layers": [
+    {
+      "id": "arm_kick_ems",
+      "modality": "ems",
+      "enabled": true,
+      "is_muted": false,
+      "time_offset_ms": 0.0,
+      "zone_hint": "ArmRight",
+      "envelope": {
+        "attack_ms": 1.0,
+        "decay_ms": 65.0,
+        "sustain_level": 0.0,
+        "release_ms": 10.0,
+        "curve_type": "exponential_decay"
+      },
+      "parameters": {
+        "intensity": 1.0,
+        "pulse_width_us": 260,
+        "frequency_hz": 90.0
+      }
+    },
+    {
+      "id": "chest_boom_vibro",
+      "modality": "vibro",
+      "enabled": true,
+      "is_muted": false,
+      "time_offset_ms": 12.0,
+      "zone_hint": "Torso",
+      "envelope": {
+        "attack_ms": 2.0,
+        "decay_ms": 185.0,
+        "sustain_level": 0.0,
+        "release_ms": 30.0,
+        "curve_type": "exponential_decay"
+      },
+      "parameters": {
+        "intensity": 1.15,
+        "sharpness": 0.94,
+        "base_freq_hz": 55.0,
+        "freq_glide_hz": -28.0,
+        "wave_shape": "sine",
+        "active_braking": true
+      }
+    }
+  ]
+}

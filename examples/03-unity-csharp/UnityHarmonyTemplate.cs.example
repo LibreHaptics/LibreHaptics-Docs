@@ -1,0 +1,150 @@
+// Szablon moda Unity (BepInEx / MelonLoader / LemonLoader + Harmony)
+// Zmień rozszerzenie na .cs i skopiuj wraz z sdk/csharp/LhClient.cs do projektu moda.
+// Zawiera wzorce defensywne + awaryjny fallback AndroidJavaObject dla Meta Quest IL2CPP.
+// Licencja: MIT OR Apache-2.0
+
+using System;
+using System.Diagnostics;
+using HarmonyLib;
+using LibreHaptics.Sdk;
+using UnityEngine;
+
+namespace MyGame.LibreHapticsMod
+{
+    /// <summary>
+    /// Awaryjny nadajnik UDP przez JNI (java.net.DatagramSocket) dla Meta Quest (IL2CPP),
+    /// aktywowany automatycznie TYLKO jeśli stripping uszkodzi System.Net.Sockets.Socket.
+    /// </summary>
+    internal sealed class AndroidJavaUdpFallback : ILhDatagramFallback
+    {
+        private readonly sbyte[] _scratch = new sbyte[LhEventPacket.PacketSizeBytes * LhEventPacket.MaxBatchPackets];
+        private AndroidJavaObject _socket;
+        private AndroidJavaObject _address;
+        private AndroidJavaObject _packet;
+
+        public AndroidJavaUdpFallback(string host, int port)
+        {
+            _socket = new AndroidJavaObject("java.net.DatagramSocket");
+            _socket.Call("setSoTimeout", 10);
+            using (var inet = new AndroidJavaClass("java.net.InetAddress"))
+                _address = inet.CallStatic<AndroidJavaObject>("getByName", host);
+            _packet = new AndroidJavaObject("java.net.DatagramPacket", _scratch, 64, _address, port);
+        }
+
+        public bool TrySend(byte[] buffer, int length)
+        {
+            if (_socket == null || _packet == null || length <= 0) return false;
+            int n = Math.Min(length, _scratch.Length);
+            Buffer.BlockCopy(buffer, 0, _scratch, 0, n);
+            _packet.Call("setData", _scratch, 0, n);
+            _socket.Call("send", _packet);
+            return true;
+        }
+
+        public void Dispose()
+        {
+            try { _socket?.Call("close"); } catch { }
+            try { _packet?.Dispose(); } catch { }
+            try { _address?.Dispose(); } catch { }
+            try { _socket?.Dispose(); } catch { }
+            _socket = null; _packet = null; _address = null;
+        }
+    }
+
+    public static class HapticsRuntime
+    {
+        private static LhClient _client;
+        private static long _lastErrorLogMs = -30000L;
+        private static readonly uint HashDamage = LhHash.ComputeFnv1a32("DamageBullet");
+        private static readonly uint HashBowDraw = LhHash.ComputeFnv1a32("BowDraw");
+
+        public static void Initialize(string gameId = "mod-MyUnityGame")
+        {
+            bool isAndroid = Application.platform == RuntimePlatform.Android;
+            _client = new LhClient(
+                host: LhClient.DefaultHost,
+                port: LhClient.DefaultPort,
+                enableWindowsShm: !isAndroid,
+                androidFallbackFactory: isAndroid ? (h, p) => new AndroidJavaUdpFallback(h, p) : null);
+
+            _client.SendSetActiveGame(gameId);
+        }
+
+        public static void Shutdown()
+        {
+            _client?.SendStopByHash(HashBowDraw);
+            _client?.Dispose();
+            _client = null;
+        }
+
+        public static void EmitDamage(float damage, Vector3? hitOriginWorld, Transform playerRoot)
+        {
+            if (_client == null || damage <= 0f) return;
+
+            // Defensywnie: Camera.main może być null w czasie ładowania sceny!
+            Camera cam = Camera.main;
+            Vector3 chestPos = cam != null
+                ? cam.transform.position - new Vector3(0f, 0.35f, 0f)
+                : (playerRoot != null ? playerRoot.position + new Vector3(0f, 1.25f, 0f) : Vector3.zero);
+            Vector3 fwd = cam != null
+                ? cam.transform.forward
+                : (playerRoot != null ? playerRoot.forward : Vector3.forward);
+
+            // Tylko poziomy yaw (ignorujemy pitch patrzenia w dół/górę!)
+            fwd.y = 0f;
+            if (fwd.sqrMagnitude < 1e-6f) fwd = Vector3.forward;
+            fwd.Normalize();
+            Vector3 right = new Vector3(fwd.z, 0f, -fwd.x);
+
+            float ux = 0f, ty = 0.2f, uz = 1f;
+            // Defensywnie: zawsze sprawdzaj Nullable<T>.HasValue w IL2CPP!
+            if (hitOriginWorld.HasValue)
+            {
+                Vector3 d = hitOriginWorld.Value - chestPos;
+                float lr = Vector3.Dot(d, right);
+                float lf = Vector3.Dot(d, fwd);
+                float len = Mathf.Sqrt(lr * lr + lf * lf);
+                if (len > 1e-4f) { ux = lr / len; uz = lf / len; }
+                ty = Mathf.Clamp(d.y / 0.30f, -0.85f, 0.85f);
+            }
+
+            float energy = Mathf.Clamp(0.45f + damage / 45f, 0.45f, 1.45f);
+            _client.Send(LhEventPacket.CreateParametric(
+                LhBusId.CriticalImpact, LhZoneHint.Torso,
+                LhFlags.ActiveBraking | LhFlags.PreferEms,
+                ux, ty, uz, spreadRadius: 0.38f,
+                energy: energy, attackSharpness: 0.92f,
+                baseFreqHz: 140f, freqGlideHz: -55f, decayMs: 115f,
+                waveShape: LhWaveShape.Sine, effectHash: HashDamage));
+        }
+
+        public static void LogThrottled(Exception ex)
+        {
+            long nowMs = (Stopwatch.GetTimestamp() * 1000L) / Stopwatch.Frequency;
+            if (nowMs - _lastErrorLogMs < 30000L) return;
+            _lastErrorLogMs = nowMs;
+            UnityEngine.Debug.LogWarning("[LibreHaptics] " + ex.Message);
+        }
+    }
+
+    // Przykładowy Harmony Patch — podmień nazwy klas/metod na te znalezione w ILSpy
+    /*
+    [HarmonyPatch(typeof(PlayerHealth), nameof(PlayerHealth.TakeDamage))]
+    internal static class Patch_PlayerTakeDamage
+    {
+        private static void Postfix(PlayerHealth __instance, float damage, Vector3? hitPoint)
+        {
+            try
+            {
+                // Używaj operatora Unity "== null" (nie "is null"!) oraz filtruj lokalnego gracza
+                if (__instance == null || !__instance.IsLocalPlayer || __instance.IsDead) return;
+                HapticsRuntime.EmitDamage(damage, hitPoint, __instance.transform);
+            }
+            catch (Exception ex)
+            {
+                HapticsRuntime.LogThrottled(ex);
+            }
+        }
+    }
+    */
+}

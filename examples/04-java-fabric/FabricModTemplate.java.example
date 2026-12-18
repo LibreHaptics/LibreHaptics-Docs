@@ -1,0 +1,89 @@
+// Szablon moda klienta Fabric dla Minecraft (QuestCraft / Vivecraft / Desktop)
+// W fabric.mod.json ustaw: "environment": "client"
+// Licencja: MIT OR Apache-2.0
+
+package com.example.myhaptics;
+
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.util.math.Vec3d;
+import org.librehaptics.sdk.LhClient;
+
+public final class FabricModTemplate implements ClientModInitializer {
+
+    private static final int HASH_HEARTBEAT_LUB = LhClient.fnv1a32("HeartbeatLub");
+    private static final int HASH_DAMAGE_MELEE  = LhClient.fnv1a32("DamageMelee");
+    private static final int HASH_BOW_DRAW      = LhClient.fnv1a32("BowDraw");
+
+    private static LhClient lh;
+    private float prevHealth = -1f;
+    private int heartbeatTicks = 0;
+
+    @Override
+    public void onInitializeClient() {
+        lh = new LhClient(); // 127.0.0.1:19800 non-blocking
+        lh.sendSetActiveGame("mod-Minecraft");
+
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            ClientPlayerEntity player = client.player;
+            if (player == null || player.isSpectator() || client.isPaused()) {
+                prevHealth = -1f;
+                return;
+            }
+
+            float hp = player.getHealth();
+            if (prevHealth > 0f && hp < prevHealth && hp > 0f) {
+                float dmg = prevHealth - hp;
+                emitDamage(dmg, 0f, 0.25f, 1.0f);
+            }
+            prevHealth = hp;
+
+            // Bicie serca przy niskim HP (<= 6.0 = 3 serduszka) — BEZ własnego wątku tła!
+            if (hp > 0f && hp <= 6.0f) {
+                if (--heartbeatTicks <= 0) {
+                    heartbeatTicks = 14; // ~0.7 s @ 20 TPS
+                    lh.sendParametric(
+                            LhClient.BUS_PLAYER_VITALS, LhClient.ZONE_TORSO,
+                            LhClient.FLAG_SUPPRESS_EMS,
+                            -0.30f, 0.65f, 0.95f, 0.34f,
+                            0.48f, 0.32f, 48f, -12f, 110f,
+                            LhClient.WAVE_SINE, HASH_HEARTBEAT_LUB);
+                }
+            }
+        });
+
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            if (lh != null) {
+                lh.sendStopByHash(HASH_BOW_DRAW);
+                lh.close();
+            }
+        });
+    }
+
+    public static void emitDirectionalHit(ClientPlayerEntity player, Vec3d attackerPos, float damage) {
+        if (lh == null || player == null || attackerPos == null) return;
+        double dx = attackerPos.x - player.getX();
+        double dy = attackerPos.y - (player.getY() + 1.15);
+        double dz = attackerPos.z - player.getZ();
+        double rad = Math.toRadians(player.getYaw());
+        double localFwd = -dx * Math.sin(rad) + dz * Math.cos(rad);
+        double localRight = -dx * Math.cos(rad) - dz * Math.sin(rad);
+        double len = Math.hypot(localFwd, localRight);
+        float ux = len > 1e-4 ? (float) (localRight / len) : 0f;
+        float uz = len > 1e-4 ? (float) (localFwd / len) : 1f;
+        float ty = (float) Math.max(-0.85, Math.min(0.85, dy / 0.35));
+        emitDamage(damage, ux, ty, uz);
+    }
+
+    private static void emitDamage(float damage, float x, float y, float z) {
+        float energy = Math.min(1.45f, 0.45f + damage / 10.0f);
+        lh.sendParametric(
+                LhClient.BUS_CRITICAL_IMPACT, LhClient.ZONE_TORSO,
+                LhClient.FLAG_ACTIVE_BRAKING | LhClient.FLAG_PREFER_EMS,
+                x, y, z, 0.42f,
+                energy, 0.90f, 130f, -45f, 115f,
+                LhClient.WAVE_SINE, HASH_DAMAGE_MELEE);
+    }
+}

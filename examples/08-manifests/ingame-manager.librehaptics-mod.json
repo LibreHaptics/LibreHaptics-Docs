@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 3,
+  "id": "mod-MyUnityVR",
+  "name": "MyUnityVR (Standalone & PCVR)",
+  "version": "1.0.0",
+  "author": "TwojNick",
+  "description": "Pełna haptyka 3D dla MyUnityVR. Na Quest instalacja przez wbudowany menedżer modów w grze; na PCVR automatyczny ZIP.",
+  "protocols": ["LH Native"],
+  "categories": ["standalone", "pcvr"],
+  "targets": {
+    "standalone": {
+      "androidPackageName": "com.example.myunityvr",
+      "launchAfterInstall": true,
+      "detection": {
+        "matchMode": "all",
+        "versionSource": "auto",
+        "rules": [
+          {
+            "type": "apk",
+            "packageName": "com.example.myunityvr"
+          }
+        ]
+      },
+      "install": {
+        "mode": "in_game_mod_manager",
+        "badge": "IN-GAME MOD",
+        "instructions": "Uruchom MyUnityVR -> Mods -> wyszukaj \"LibreHaptics\" i zainstaluj mod bezpośrednio w grze.",
+        "steps": []
+      },
+      "uninstall": {
+        "uninstallApk": false,
+        "removeLocalPack": true,
+        "deleteTrackedFiles": false
+      }
+    },
+    "pcvr": {
+      "detection": {
+        "matchMode": "all",
+        "versionSource": "version_file",
+        "rules": [
+          {
+            "type": "version_file",
+            "path": "MyUnityVR_Data/StreamingAssets/Mods/LibreHaptics",
+            "fileName": "manifest.json",
+            "jsonProperty": "ModVersion"
+          },
+          {
+            "type": "file",
+            "path": "MyUnityVR_Data/StreamingAssets/Mods/LibreHaptics",
+            "fileName": "LibreHapticsMyUnityVR.dll"
+          }
+        ]
+      },
+      "install": {
+        "steps": [
+          {
+            "kind": "mod_zip",
+            "fileName": "LibreHaptics-MyUnityVR-1.0.0.zip",
+            "assetPattern": "LibreHaptics-MyUnityVR-*.zip",
+            "targetPath": "MyUnityVR_Data/StreamingAssets/Mods",
+            "writeVersionMarker": true,
+            "downloadUrl": "",
+            "sha256": ""
+          }
+        ]
+      },
+      "uninstall": {
+        "uninstallApk": false,
+        "removeLocalPack": true,
+        "deleteTrackedFiles": true,
+        "deleteFolders": [
+          "MyUnityVR_Data/StreamingAssets/Mods/LibreHaptics"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 3,
+  "id": "mod-MyJavaGame",
+  "name": "MyJavaGame (Fabric / Standalone & PC)",
+  "version": "1.0.0",
+  "author": "TwojNick",
+  "description": "Kliencki mod Fabric z obsługą LibreHaptics ABI v1.1+: walka wręcz, tarcza, łuk, eksplozje i bicie serca.",
+  "protocols": ["LH Native"],
+  "categories": ["standalone", "pcvr", "pc"],
+  "targets": {
+    "standalone": {
+      "androidPackageName": "com.example.launcher",
+      "launchAfterInstall": true,
+      "detection": {
+        "matchMode": "all",
+        "versionSource": "file_name",
+        "rules": [
+          {
+            "type": "apk",
+            "packageName": "com.example.launcher"
+          },
+          {
+            "type": "file_prefix",
+            "path": "/sdcard/Android/data/com.example.launcher/files/instances/default/mods",
+            "safRelativeSubPath": "mods",
+            "prefix": "librehaptics-myjavagame-",
+            "extension": ".jar",
+            "versionRegex": "librehaptics-myjavagame-([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)"
+          }
+        ]
+      },
+      "install": {
+        "steps": [
+          {
+            "kind": "mod_file",
+            "fileName": "librehaptics-myjavagame-1.0.0.jar",
+            "assetPattern": "librehaptics-myjavagame-*.jar",
+            "targetPath": "/sdcard/Android/data/com.example.launcher/files/instances/default/mods",
+            "safRelativeSubPath": "mods",
+            "requiresSaf": true,
+            "replacePrefix": "librehaptics-myjavagame-",
+            "writeVersionMarker": true,
+            "downloadUrl": "",
+            "sha256": ""
+          }
+        ]
+      },
+      "uninstall": {
+        "uninstallApk": false,
+        "removeLocalPack": true,
+        "deleteTrackedFiles": true,
+        "deletePrefixes": [
+          {
+            "path": "/sdcard/Android/data/com.example.launcher/files/instances/default/mods",
+            "safRelativeSubPath": "mods",
+            "prefix": "librehaptics-myjavagame-"
+          }
+        ],
+        "preservePaths": [
+          "/sdcard/Android/data/com.example.launcher/files/instances/default/saves"
+        ]
+      }
+    },
+    "pcvr": {
+      "detection": {
+        "matchMode": "all",
+        "versionSource": "file_name",
+        "rules": [
+          {
+            "type": "file_prefix",
+            "path": "mods",
+            "prefix": "librehaptics-myjavagame-",
+            "extension": ".jar",
+            "versionRegex": "librehaptics-myjavagame-([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)"
+          }
+        ]
+      },
+      "install": {
+        "steps": [
+          {
+            "kind": "mod_file",
+            "fileName": "librehaptics-myjavagame-1.0.0.jar",
+            "assetPattern": "librehaptics-myjavagame-*.jar",
+            "targetPath": "mods",
+            "replacePrefix": "librehaptics-myjavagame-",
+            "writeVersionMarker": true,
+            "downloadUrl": "",
+            "sha256": ""
+          }
+        ]
+      },
+      "uninstall": {
+        "uninstallApk": false,
+        "removeLocalPack": true,
+        "deleteTrackedFiles": true
+      }
+    },
+    "pc": {
+      "note": "Ten sam plik JAR działa w wersji desktopowej."
+    }
+  }
+}

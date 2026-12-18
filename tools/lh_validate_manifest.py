@@ -1,0 +1,477 @@
+#!/usr/bin/env python3
+"""
+LibreHaptics validator for librehaptics-mod.json (Schema v3),
+.lhfx effect assets (LHFX v1.1), and .lhfxpack manifest.json files.
+License: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+SEMVER_RE = re.compile(r"^[vV]?\d+\.\d+(?:\.\d+)?(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+VALID_CATEGORIES = {"standalone", "pcvr", "pc", "pc-flat"}
+VALID_TARGET_KEYS = {"standalone", "pcvr", "pc"}
+VALID_TARGET_SCOPES = {"standalone", "pcvr", "pc", "pc-flat"}
+VALID_PROTON_SUPPORT = {"native", "proton", "none", "supported", "required", "unknown"}
+VALID_STEP_KINDS = {"apk", "mod_file", "modfile", "mod_zip", "modzip", "lhfxpack"}
+VALID_RULE_TYPES = {
+    "apk", "directory", "dir", "folder", "file",
+    "file_prefix", "fileprefix", "version_file", "versionfile", "lhfxpack", "pack",
+}
+VALID_INSTALL_MODES = {"", "auto", "in_game_mod_manager", "in_game", "ingame", "mod_io", "manual", "external"}
+FORBIDDEN_DELETE_PATHS = {
+    "/", "/sdcard", "/storage", "/storage/emulated", "/storage/emulated/0",
+    "/sdcard/Android", "/sdcard/Android/data", "/sdcard/Android/obb",
+}
+GENERIC_RUNTIME_EXECUTABLES = {
+    "java", "java.exe", "javaw", "javaw.exe",
+    "wine", "wine64", "wine-preloader", "wine64-preloader", "wineserver",
+    "proton", "pressure-vessel", "reaper",
+    "sh", "bash", "zsh", "dash", "cmd", "cmd.exe", "powershell", "powershell.exe",
+    "python", "python.exe", "python3", "dotnet", "dotnet.exe",
+}
+VALID_LHFX_VERSIONS = {"1.0-RC1", "1.0", "1.1"}
+VALID_MODALITIES = {"vibro", "ems", "thermal", "pressure"}
+VALID_SPATIAL_MODES = {"tcs_point", "tcs_path", "tcs_trajectory", "tcs_global"}
+
+
+def _check_safe_path(p: str, field: str, errors: list[str], *, check_forbidden_delete: bool = False) -> None:
+    if not p:
+        return
+    norm_slash = p.strip().replace("\\", "/")
+    if ".." in norm_slash.split("/"):
+        errors.append(f"{field}: path contains forbidden '..': {p!r}")
+    if check_forbidden_delete or field.startswith("uninstall"):
+        norm_root = norm_slash.rstrip("/") or "/"
+        if norm_root in FORBIDDEN_DELETE_PATHS:
+            errors.append(f"{field}: attempt to delete protected system directory: {p!r}")
+
+
+def _check_optional_url(value: Any, field: str, errors: list[str], warns: list[str]) -> None:
+    if value is None:
+        return
+    if not isinstance(value, str):
+        errors.append(f"{field}: must be a string, got {type(value).__name__}")
+        return
+    trimmed = value.strip()
+    if trimmed and not trimmed.lower().startswith(("http://", "https://")):
+        warns.append(f"{field}: expected an http:// or https:// URL, got {trimmed!r}")
+
+
+def _validate_artifact_list(
+    artifacts: Any,
+    field_prefix: str,
+    target_prefix: str,
+    errors: list[str],
+    warns: list[str],
+) -> bool:
+    has_apk_step = False
+    if artifacts is None:
+        return False
+    if not isinstance(artifacts, list):
+        errors.append(f"{field_prefix}: must be a list")
+        return False
+
+    for i, step in enumerate(artifacts):
+        if not isinstance(step, dict):
+            errors.append(f"{field_prefix}[{i}] is not an object")
+            continue
+        kind = str(step.get("kind", "lhfxpack")).lower()
+        if kind not in VALID_STEP_KINDS:
+            errors.append(f"{field_prefix}[{i}].kind unknown: {kind!r}")
+        if kind == "apk":
+            has_apk_step = True
+        if not str(step.get("fileName") or "").strip():
+            errors.append(f"{field_prefix}[{i}]: missing required 'fileName'")
+        if not str(step.get("downloadUrl") or "").strip() and not str(step.get("assetPattern") or "").strip():
+            warns.append(f"{field_prefix}[{i}]: missing both 'downloadUrl' and 'assetPattern'")
+        tp = str(step.get("targetPath") or step.get("targetPathTemplate") or "")
+        _check_safe_path(tp, f"{field_prefix}[{i}].targetPath", errors)
+        if "/Android/data/" in tp and target_prefix.endswith("standalone") and not step.get("requiresSaf"):
+            warns.append(f"{field_prefix}[{i}]: /Android/data/ path on Quest usually requires requiresSaf: true")
+        if "stripTopDirectory" in step and not isinstance(step["stripTopDirectory"], bool):
+            errors.append(f"{field_prefix}[{i}].stripTopDirectory must be a boolean")
+
+    return has_apk_step
+
+
+def validate_mod_manifest(data: dict[str, Any]) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    warns: list[str] = []
+
+    sv = data.get("schemaVersion")
+    if sv not in (1, 2, 3):
+        errors.append(f"schemaVersion must be 3 (or legacy 1/2), got: {sv!r}")
+    elif sv != 3:
+        warns.append(f"older schemaVersion ({sv}) - schemaVersion: 3 is recommended")
+
+    mod_id = str(data.get("id") or "").strip()
+    if not mod_id:
+        errors.append("missing required field 'id'")
+    else:
+        if not ID_RE.fullmatch(mod_id):
+            errors.append(f"field 'id' contains invalid characters: {mod_id!r} (allowed: A-Za-z0-9._-)")
+        if len(mod_id.encode("utf-8")) > 24:
+            warns.append(
+                f"id={mod_id!r} is {len(mod_id.encode('utf-8'))} B (> 24 B UDP Control.SetActiveGame limit; "
+                "LoomBindService supports up to 128 chars)"
+            )
+
+    if not str(data.get("name") or "").strip():
+        errors.append("missing required field 'name'")
+
+    ver = str(data.get("version") or "").strip()
+    if not ver:
+        errors.append("missing required field 'version'")
+    elif not SEMVER_RE.fullmatch(ver):
+        errors.append(f"invalid SemVer version format: {ver!r}")
+
+    cats = data.get("categories")
+    if isinstance(cats, list):
+        for c in cats:
+            if str(c).lower() not in VALID_CATEGORIES:
+                warns.append(f"unrecognized platform category: {c!r}")
+    else:
+        warns.append("missing 'categories' array (recommended e.g. ['standalone'] or ['pcvr', 'pc-flat'])")
+
+    for url_field in ("releaseUrl", "modPageUrl", "externalUrl"):
+        _check_optional_url(data.get(url_field), url_field, errors, warns)
+
+    targets = data.get("targets")
+    if isinstance(targets, dict):
+        for tname in targets:
+            if tname not in VALID_TARGET_KEYS:
+                warns.append(
+                    f"targets.{tname}: unrecognized target key "
+                    f"(expected one of {sorted(VALID_TARGET_KEYS)})"
+                )
+        for tname in ("standalone", "pcvr", "pc"):
+            spec = targets.get(tname)
+            if not isinstance(spec, dict):
+                continue
+            _validate_target_spec(spec, f"targets.{tname}", errors, warns)
+    else:
+        _validate_target_spec(data, "root", errors, warns)
+
+    # Naming convention check:
+    # - mod-<Name>: multi-platform (Standalone + PC)
+    # - standalone-<Name>: Standalone-only (Meta Quest)
+    # - pc-<Name>: PC-only (PCVR and/or PC Flat)
+    if mod_id:
+        cats_set = {str(c).strip().lower() for c in cats} if isinstance(cats, list) else set()
+        target_keys = {k for k, v in targets.items() if isinstance(v, dict)} if isinstance(targets, dict) else set()
+        has_standalone = ("standalone" in target_keys) or ("standalone" in cats_set) or ("quest" in cats_set)
+        has_pc = (
+            ("pcvr" in target_keys)
+            or ("pc" in target_keys)
+            or ("pcvr" in cats_set)
+            or ("pc" in cats_set)
+            or ("pc-flat" in cats_set)
+        )
+
+        lower_id = mod_id.lower()
+        if lower_id.startswith("standalone-") and has_pc:
+            warns.append(
+                f"id={mod_id!r} uses 'standalone-' prefix but also targets PC (PCVR/Flat); "
+                "use 'mod-<Name>' for multi-platform mods"
+            )
+        elif lower_id.startswith("pc-") and has_standalone:
+            warns.append(
+                f"id={mod_id!r} uses 'pc-' prefix but also targets standalone; "
+                "use 'mod-<Name>' for multi-platform mods"
+            )
+        elif lower_id.startswith("pcvr-"):
+            if has_standalone:
+                warns.append(
+                    f"id={mod_id!r} uses deprecated 'pcvr-' prefix and also targets standalone; "
+                    "use 'mod-<Name>' for multi-platform mods"
+                )
+            else:
+                warns.append(
+                    f"id={mod_id!r} uses deprecated 'pcvr-' prefix; "
+                    "use unified 'pc-<Name>' for PC-only mods (PCVR and PC Flat)"
+                )
+        elif lower_id.startswith("mod-"):
+            if has_standalone and not has_pc:
+                warns.append(
+                    f"id={mod_id!r} uses 'mod-' prefix for a standalone-only manifest; "
+                    "use 'standalone-<Name>' for standalone-only mods"
+                )
+            elif has_pc and not has_standalone:
+                warns.append(
+                    f"id={mod_id!r} uses 'mod-' prefix for a PC-only manifest; "
+                    "use 'pc-<Name>' for PC-only mods (PCVR and PC Flat)"
+                )
+
+    return errors, warns
+
+
+def _validate_target_spec(spec: dict[str, Any], prefix: str, errors: list[str], warns: list[str]) -> None:
+    # Optional desktop / PCVR Schema v3 metadata fields
+    if "steamAppId" in spec and spec["steamAppId"] is not None:
+        app_id = spec["steamAppId"]
+        if isinstance(app_id, bool) or not isinstance(app_id, int) or app_id <= 0:
+            errors.append(f"{prefix}.steamAppId must be a positive integer, got: {app_id!r}")
+
+    if "steamFolderName" in spec and spec["steamFolderName"] is not None:
+        sfn = spec["steamFolderName"]
+        if not isinstance(sfn, str) or not sfn.strip():
+            errors.append(f"{prefix}.steamFolderName must be a non-empty string")
+        else:
+            _check_safe_path(sfn, f"{prefix}.steamFolderName", errors)
+
+    for exe_field in ("executableNames", "executables"):
+        if exe_field in spec and spec[exe_field] is not None:
+            exes = spec[exe_field]
+            if not isinstance(exes, list) or not all(isinstance(x, str) and x.strip() for x in exes):
+                errors.append(f"{prefix}.{exe_field} must be a list of non-empty executable names")
+            else:
+                for raw_exe in exes:
+                    _check_safe_path(raw_exe, f"{prefix}.{exe_field}", errors)
+                    base_name = raw_exe.strip().replace("\\", "/").rsplit("/", 1)[-1].lower()
+                    if base_name in GENERIC_RUNTIME_EXECUTABLES:
+                        errors.append(
+                            f"{prefix}.{exe_field} must not contain generic runtime process {raw_exe!r}; "
+                            "leave executableNames empty instead so unrelated processes are not matched"
+                        )
+
+    for loader_field in ("modLoader", "loader"):
+        if loader_field in spec and spec[loader_field] is not None:
+            loader = spec[loader_field]
+            if not isinstance(loader, str) or not loader.strip():
+                errors.append(f"{prefix}.{loader_field} must be a non-empty string")
+
+    if "installPathHints" in spec and spec["installPathHints"] is not None:
+        hints = spec["installPathHints"]
+        if not isinstance(hints, list) or not all(isinstance(h, str) and h.strip() for h in hints):
+            errors.append(f"{prefix}.installPathHints must be a list of non-empty path strings")
+        else:
+            for hint in hints:
+                _check_safe_path(hint, f"{prefix}.installPathHints", errors)
+
+    if "protonSupport" in spec and spec["protonSupport"] is not None:
+        ps = spec["protonSupport"]
+        if not isinstance(ps, str):
+            errors.append(f"{prefix}.protonSupport must be a string, got {type(ps).__name__}")
+        else:
+            ps_norm = ps.strip().lower()
+            if ps_norm and ps_norm not in VALID_PROTON_SUPPORT:
+                warns.append(
+                    f"{prefix}.protonSupport has unrecognized value {ps!r} "
+                    f"(expected one of {sorted(VALID_PROTON_SUPPORT)})"
+                )
+
+    for url_field in ("releaseUrl", "modPageUrl", "externalUrl"):
+        _check_optional_url(spec.get(url_field), f"{prefix}.{url_field}", errors, warns)
+
+    if "targetScope" in spec and spec["targetScope"] is not None:
+        ts = spec["targetScope"]
+        if not isinstance(ts, str):
+            errors.append(f"{prefix}.targetScope must be a string, got {type(ts).__name__}")
+        else:
+            ts_norm = ts.strip().lower()
+            if ts_norm and ts_norm not in VALID_TARGET_SCOPES:
+                warns.append(
+                    f"{prefix}.targetScope has unrecognized value {ts!r} "
+                    f"(expected one of {sorted(VALID_TARGET_SCOPES)})"
+                )
+
+    req_paths = spec.get("requiredGameDataPaths")
+    if req_paths is not None:
+        if not isinstance(req_paths, list) or not all(isinstance(p, str) and p.strip() for p in req_paths):
+            errors.append(f"{prefix}.requiredGameDataPaths must be a list of non-empty paths")
+        else:
+            for p in req_paths:
+                _check_safe_path(p, f"{prefix}.requiredGameDataPaths", errors)
+
+    det = spec.get("detection")
+    if isinstance(det, dict):
+        mm = str(det.get("matchMode", "any")).lower()
+        if mm not in ("any", "all"):
+            errors.append(f"{prefix}.detection.matchMode must be 'any' or 'all', got: {mm!r}")
+        for i, rule in enumerate(det.get("rules") or []):
+            if not isinstance(rule, dict):
+                errors.append(f"{prefix}.detection.rules[{i}] is not an object")
+                continue
+            rt = str(rule.get("type", "")).lower()
+            if rt not in VALID_RULE_TYPES:
+                errors.append(f"{prefix}.detection.rules[{i}].type unknown: {rt!r}")
+            _check_safe_path(str(rule.get("path", "")), f"{prefix}.detection.rules[{i}].path", errors)
+            rx = rule.get("versionRegex")
+            if rx:
+                try:
+                    compiled = re.compile(rx)
+                    if compiled.groups < 1:
+                        warns.append(f"{prefix}.detection.rules[{i}].versionRegex has no capturing group (1)")
+                except re.error as exc:
+                    errors.append(f"{prefix}.detection.rules[{i}].versionRegex regex error: {exc}")
+
+    inst = spec.get("install")
+    has_apk_step = False
+    if isinstance(inst, dict):
+        mode = str(inst.get("mode", "")).strip().lower()
+        if mode not in VALID_INSTALL_MODES:
+            errors.append(f"{prefix}.install.mode unknown: {mode!r}")
+        if mode in ("in_game_mod_manager", "in_game", "ingame", "mod_io", "manual", "external"):
+            if not str(inst.get("instructions") or "").strip():
+                warns.append(f"{prefix}.install: mode {mode!r} is missing 'instructions'")
+        if "steps" in inst:
+            if _validate_artifact_list(inst.get("steps"), f"{prefix}.install.steps", prefix, errors, warns):
+                has_apk_step = True
+
+    if "artifacts" in spec:
+        if _validate_artifact_list(spec.get("artifacts"), f"{prefix}.artifacts", prefix, errors, warns):
+            has_apk_step = True
+
+    uninst = spec.get("uninstall")
+    if isinstance(uninst, dict):
+        if uninst.get("uninstallApk") is True and not has_apk_step and isinstance(inst, dict) and inst.get("steps"):
+            warns.append(
+                f"{prefix}.uninstall.uninstallApk=true without a kind='apk' step "
+                "(risk of uninstalling the base game!)"
+            )
+        for f in uninst.get("deleteFolders") or []:
+            _check_safe_path(str(f), f"uninstall.{prefix}.deleteFolders", errors, check_forbidden_delete=True)
+        for i, entry in enumerate(uninst.get("deleteFiles") or []):
+            if isinstance(entry, dict):
+                _check_safe_path(
+                    str(entry.get("path", "")),
+                    f"uninstall.{prefix}.deleteFiles[{i}].path",
+                    errors,
+                    check_forbidden_delete=True,
+                )
+            else:
+                _check_safe_path(
+                    str(entry),
+                    f"uninstall.{prefix}.deleteFiles[{i}]",
+                    errors,
+                    check_forbidden_delete=True,
+                )
+        for i, entry in enumerate(uninst.get("deletePrefixes") or []):
+            if isinstance(entry, dict):
+                _check_safe_path(
+                    str(entry.get("path", "")),
+                    f"uninstall.{prefix}.deletePrefixes[{i}].path",
+                    errors,
+                    check_forbidden_delete=True,
+                )
+            else:
+                _check_safe_path(
+                    str(entry),
+                    f"uninstall.{prefix}.deletePrefixes[{i}]",
+                    errors,
+                    check_forbidden_delete=True,
+                )
+        for i, pp in enumerate(uninst.get("preservePaths") or []):
+            _check_safe_path(str(pp), f"{prefix}.uninstall.preservePaths[{i}]", errors, check_forbidden_delete=False)
+
+
+def validate_lhfx(data: dict[str, Any]) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    warns: list[str] = []
+
+    ver = str(data.get("lhfx_version") or "")
+    if ver not in VALID_LHFX_VERSIONS:
+        errors.append(f"unsupported lhfx_version={ver!r} (expected one of {sorted(VALID_LHFX_VERSIONS)})")
+
+    meta = data.get("metadata")
+    if not isinstance(meta, dict) or not str(meta.get("id") or "").strip():
+        errors.append("missing required metadata.id")
+
+    spatial = data.get("spatial")
+    if isinstance(spatial, dict):
+        sm = str(spatial.get("mode") or "")
+        if sm not in VALID_SPATIAL_MODES:
+            errors.append(f"unknown spatial.mode={sm!r}")
+        sr = spatial.get("spread_radius")
+        if not isinstance(sr, (int, float)) or isinstance(sr, bool) or not (0.01 <= float(sr) <= 2.50):
+            errors.append(f"spatial.spread_radius={sr!r} out of range [0.01 .. 2.50]")
+    else:
+        errors.append("missing 'spatial' section")
+
+    layers = data.get("layers")
+    if not isinstance(layers, list) or len(layers) == 0:
+        warns.append("empty 'layers' list (effect acts as mute)")
+    else:
+        for i, layer in enumerate(layers):
+            if not isinstance(layer, dict):
+                errors.append(f"layers[{i}] is not an object")
+                continue
+            mod = str(layer.get("modality") or "")
+            if mod not in VALID_MODALITIES:
+                errors.append(f"layers[{i}].modality unknown: {mod!r}")
+            if not isinstance(layer.get("envelope"), dict):
+                errors.append(f"layers[{i}]: missing 'envelope' object")
+
+    return errors, warns
+
+
+def validate_pack_manifest(data: dict[str, Any]) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    warns: list[str] = []
+    for req in ("pack_id", "name", "version", "target_game_id"):
+        if not str(data.get(req) or "").strip():
+            errors.append(f"missing required field '{req}' in .lhfxpack manifest.json")
+    if "min_lh_version" not in data:
+        warns.append("missing 'min_lh_version' (recommended e.g. '1.1.0')")
+    return errors, warns
+
+
+def validate_file(path: Path) -> bool:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        print(f"[FAIL] {path}: JSON parse error: {exc}", file=sys.stderr)
+        return False
+
+    if not isinstance(data, dict):
+        print(f"[FAIL] {path}: JSON root must be an object", file=sys.stderr)
+        return False
+
+    if path.suffix.lower() == ".lhfx" or "lhfx_version" in data:
+        kind = "LHFX"
+        errors, warns = validate_lhfx(data)
+    elif "pack_id" in data:
+        kind = "LHFXPACK"
+        errors, warns = validate_pack_manifest(data)
+    else:
+        kind = "MOD-V3"
+        errors, warns = validate_mod_manifest(data)
+
+    for w in warns:
+        print(f"  [WARN] {path.name}: {w}")
+    if errors:
+        for e in errors:
+            print(f"  [ERR]  {path.name}: {e}", file=sys.stderr)
+        print(f"[FAIL] {path} ({kind}): {len(errors)} error(s)", file=sys.stderr)
+        return False
+
+    print(f"[OK]   {path.name} ({kind})")
+    return True
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("Usage: python3 tools/lh_validate_manifest.py <file1.json|file2.lhfx> [...]", file=sys.stderr)
+        return 2
+
+    all_ok = True
+    for raw in sys.argv[1:]:
+        p = Path(raw)
+        if not p.is_file():
+            print(f"[FAIL] File not found: {p}", file=sys.stderr)
+            all_ok = False
+            continue
+        if not validate_file(p):
+            all_ok = False
+    return 0 if all_ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

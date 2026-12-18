@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 3,
+  "id": "standalone-MyRhythmVR",
+  "name": "MyRhythmVR (Quest Scotland2)",
+  "version": "1.0.0",
+  "author": "TwojNick",
+  "description": "Natywny mod C++ Scotland2 dla MyRhythmVR: cięcia skalowane prędkością, ściany (Sustained), bomby i bicie serca.",
+  "protocols": ["LH Native"],
+  "categories": ["standalone"],
+  "targets": {
+    "standalone": {
+      "androidPackageName": "com.example.myrhythmvr",
+      "launchAfterInstall": true,
+      "detection": {
+        "matchMode": "all",
+        "versionSource": "file_name",
+        "rules": [
+          {
+            "type": "apk",
+            "packageName": "com.example.myrhythmvr"
+          },
+          {
+            "type": "file_prefix",
+            "path": "/sdcard/ModData/com.example.myrhythmvr/Modloader/mods",
+            "prefix": "liblibrehaptics_myrhythmvr",
+            "extension": ".so",
+            "versionRegex": "liblibrehaptics_myrhythmvr-([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)"
+          }
+        ]
+      },
+      "install": {
+        "steps": [
+          {
+            "kind": "mod_file",
+            "fileName": "liblibrehaptics_myrhythmvr-1.0.0.so",
+            "assetPattern": "liblibrehaptics_myrhythmvr-*.so",
+            "targetPath": "/sdcard/ModData/com.example.myrhythmvr/Modloader/mods",
+            "requiresSaf": false,
+            "replacePrefix": "liblibrehaptics_myrhythmvr",
+            "writeVersionMarker": true,
+            "downloadUrl": "",
+            "sha256": ""
+          }
+        ]
+      },
+      "uninstall": {
+        "uninstallApk": false,
+        "removeLocalPack": true,
+        "deleteTrackedFiles": true,
+        "deletePrefixes": [
+          {
+            "path": "/sdcard/ModData/com.example.myrhythmvr/Modloader/mods",
+            "prefix": "liblibrehaptics_myrhythmvr"
+          }
+        ],
+        "preservePaths": [
+          "/sdcard/ModData/com.example.myrhythmvr/Modloader/libsl2.so"
+        ]
+      }
+    }
+  }
+}
