@@ -7,7 +7,7 @@ All communication between a game mod and the **Loom** engine is built around a *
 - **Packing / alignment:** `#pragma pack(push, 8)` / `[StructLayout(LayoutKind.Explicit, Size = 64, Pack = 8)]`.
 - **Compatibility:** strictly **append-only**. Reserved bytes and bits must always be zeroed (`0`). The 64-byte size never changes within the ABI v1.x family.
 
-> **Sources of truth in code:** `src/LibreHaptics.Common/ABI/LH_EventPacket.cs`, `LH_Enums.cs`, and `src/LibreHaptics.Ingress.Lite/UdpEventReceiver.cs` in the `LibreHaptics` repository.
+> **Sources of truth in code:** `src/LibreHaptics.Common/ABI/LH_EventPacket.cs`, `LH_Enums.cs`, `LH_EffectHash.cs`, and `src/LibreHaptics.Ingress.Lite/UdpEventReceiver.cs` in the `LibreHaptics` repository.
 
 ---
 
@@ -40,7 +40,7 @@ Offset  0x00      0x01      0x02      0x03      0x04      0x05      0x06      0x
 
 | Offset | Size | C / C# Type | Field | Range / Description |
 |---|---|---|---|---|
-| `0x00` | 8 B | `uint64_t` / `ulong` | `target_display_time_ns` | OpenXR predicted display time in nanoseconds. **`0` = play immediately** (recommended for UDP). |
+| `0x00` | 8 B | `uint64_t` / `ulong` | `target_display_time_ns` | Monotonic nanosecond target time (`0` = play immediately, recommended for UDP). Future timestamps up to `500 ms` ahead are scheduled automatically by `LoomLiteEngine`; past or `> 500 ms` values play immediately. |
 | `0x08` | 4 B | `uint32_t` / `uint` | `sequence_id` | Monotonic packet counter incremented by the mod (`1, 2, 3...`). Useful for debugging and detecting packet loss/order. |
 | `0x0C` | 1 B | `uint8_t` / `LH_BusID` | `bus_id` | Mixer bus (`0..4`). See `LH_BusID` table. |
 | `0x0D` | 1 B | `uint8_t` / `LH_PayloadType` | `payload_type` | Payload union discriminator (`0..3`). See `LH_PayloadType` table. |
@@ -65,29 +65,29 @@ Interpretation of bytes `36..63` depends on `payload_type` (and the `Penetration
 
 | Offset | Size | Type | Field | Range / Description |
 |---|---|---|---|---|
-| `0x24` | 4 B | `float` | `energy` | Normalized stimulus energy `[0.0 .. 2.0]`. Values `> 1.0` drive harder saturation through the soft `tanh` limiter. |
-| `0x28` | 4 B | `float` | `attack_sharpness` | Transient sharpness `[0.0 .. 1.0]`. `0.95` = crisp impact/shot, `0.2` = soft gust/pulse. |
-| `0x2C` | 4 B | `float` | `base_freq_hz` | Base wave frequency `[5.0 .. 500.0]` Hz (for VCM/LRA/EMS; ERM motors such as TrueGear ignore frequency). |
+| `0x24` | 4 B | `float` | `energy` | Normalized stimulus energy `[0.0 .. 2.0]` (engine accepts up to `10.0`). Values above the `0.80` linear knee smoothly saturate toward `1.0` via `LoomMixer`'s C1 `tanh` soft-clipper. |
+| `0x28` | 4 B | `float` | `attack_sharpness` | Transient sharpness `[0.0 .. 1.0]`. Shapes attack time (`0.5 ms` at `1.0` up to `70 ms` at `0.0`, capped at `35%` of decay) and drives cold-start ERM kickstart (`>= 0.70` gives up to `+28%` initial boost). |
+| `0x2C` | 4 B | `float` | `base_freq_hz` | Base wave frequency `[5.0 .. 500.0]` Hz. Used by EMS, future VCM/LRA, and `WaveTextureModulator` on bHaptics (`14 Hz` ceiling) and DIY (`12 Hz`); TrueGear ERM ignores frequency. |
 | `0x30` | 4 B | `float` | `freq_glide_hz` | Frequency glide over duration (`chirp`, `[-450.0 .. +450.0]` Hz, e.g. `-40.0` = descending bass kick on recoil). |
-| `0x34` | 4 B | `float` | `decay_ms` | Impulse decay duration in milliseconds (`[1.0 .. 2000.0+]`, SDKs clamp to `[1.0 .. 10000.0]`). **For torso ERM vests, `>= 92 ms` is strongly recommended!** |
-| `0x38` | 1 B | `uint8_t` | `wave_shape` | Base waveform (`0..4`, see `LH_WaveShape` table). |
+| `0x34` | 4 B | `float` | `decay_ms` | Impulse decay duration in milliseconds (`[1.0 .. 2000.0+]`, SDKs clamp to `[1.0 .. 10000.0]`). **For torso ERM vests, `>= 92 ms` is strongly recommended for weapons and impacts.** |
+| `0x38` | 1 B | `uint8_t` | `wave_shape` | Base waveform (`0..4`, see `LH_WaveShape` table). Actively modulated on bHaptics (`14 Hz`) and DIY (`12 Hz`) for voices `>= 80 ms`. |
 | `0x39` | 3 B | `uint8_t[3]` | `reserved` | Always `0, 0, 0`. |
 | `0x3C` | 4 B | `uint32_t` | `effect_hash` | Optional 32-bit **FNV-1a** hash (ASCII lowercase) of the effect name for `.lhfx` overrides. **`0` = skip asset lookup.** |
 
 ### Variant C.2: `Trajectory` (`payload_type = 0` and `flags & LH_FLAG_PENETRATION`)
 
-For projectiles penetrating through the body (full multi-point synthesis planned for `Player Core`; layout preserved in `Player Lite`):
+Live in `LoomLiteEngine` via `BallisticTrajectorySolver`. Automatically expands a penetrating projectile into **two timed parametric waves**: an immediate sharp entry pulse (`Impulse`, `65 ms`) followed by either a delayed through-body exit cavitation wave (`Noise`, delay `20 + 35 * depth ms` when `penetration_depth >= 0.45`, intersecting the torso box `[-0.85..0.85, -0.85..0.85, -1.0..1.0]`) or an attenuated same-side arrest wave (`18 ms` delay when `penetration_depth < 0.45`):
 
 | Offset | Size | Type | Field | Description |
 |---|---|---|---|---|
-| `0x24` | 12 B | `float[3]` | `exit_dir` (`x, y, z`) | Normalized exit direction vector in TCS. |
-| `0x30` | 4 B | `float` | `penetration_depth` | Penetration depth `[0.0 .. 1.0]`. |
-| `0x34` | 4 B | `float` | `exit_energy` | Exit wave energy on the opposite side of the body `[0.0 .. 2.0]`. |
-| `0x38` | 8 B | `uint8_t[8]` | `reserved` | Always `0` *(no `effect_hash` in this variant)*. |
+| `0x24` | 12 B | `float[3]` | `exit_dir` (`x, y, z`) | Normalized exit direction vector in TCS (validator requires vector length in `[0.05 .. 1.50]`). |
+| `0x30` | 4 B | `float` | `penetration_depth` | Penetration depth `(0.0 .. 1.0]` (`>= 0.45` = exit wave on opposite side, `>= 0.70` = full exit energy; validator accepts `(0.0 .. 2.5]`). |
+| `0x34` | 4 B | `float` | `exit_energy` | Exit wave energy on the opposite side of the body `(0.0 .. 2.0]` (validator accepts `(0.0 .. 2.5]`). |
+| `0x38` | 8 B | `uint8_t[8]` | `reserved` | **Must be `0`** (`wave_shape == 0`, `reserved == 0`, `effect_hash == 0`); otherwise the packet safely falls back to C.1 `Parametric` synthesis. |
 
 ### Variant C.3: `PcmStream` (`payload_type = 1`, Desktop / Core PCVR)
 
-References a slice of direct sub-audio PCM samples inside the SHM ring buffer (`0x10000 .. 0x1FEFF`):
+References a slice of direct sub-audio PCM samples inside the SHM ring buffer (`0x10000 .. 0x1FEFF`; safely ignored in `Player Lite`):
 
 | Offset | Size | Type | Field | Description |
 |---|---|---|---|---|
@@ -124,7 +124,7 @@ Bytes `0x28 .. 0x3F` (24 bytes) form a **nested union selected by `control_op`**
 
 | Value | Name | Use Case | Mixer Behavior |
 |---|---|---|---|
-| `0` | `CriticalImpact` | Gunshots, melee hits, close explosions, critical burns | **Highest priority.** Automatically triggers **`-24 dB`** (`×0.0631`) sidechain ducking on buses `2` and `3` (`80 ms` hold + `150 ms` release). |
+| `0` | `CriticalImpact` | Gunshots, melee hits, close explosions, critical burns | **Highest priority.** When post-bus-gain energy `> 0.30`, automatically triggers **`-24 dB`** (`×0.0631`) sidechain ducking on buses `2` and `3` (`80 ms` hold + `150 ms` release). |
 | `1` | `WeaponRecoil` | Gun recoil, sword swings, shield blocks, bow draw | Mixed additively; **not** ducked by `CriticalImpact`. |
 | `2` | `Environment` | Ambient rumbles, distant explosions, rain, wind, water, fire, footsteps | Ducked by `-24 dB` during `CriticalImpact`. |
 | `3` | `PlayerVitals` | Heartbeat (*lub-dub*), exhaustion, hunger, hypothermia, drowning | Ducked by `-24 dB` during `CriticalImpact`. |
@@ -151,25 +151,25 @@ Bytes `0x28 .. 0x3F` (24 bytes) form a **nested union selected by `control_op`**
 | `3` | `ArmRight` | `X ∈ (1.0 .. 1.8)` (e.g. `(+1.40, 0.35, 0.25)`) |
 | `4` | `HandLeft` | `X <= -1.8` (e.g. `(-1.80, 0.20, 0.50)`) |
 | `5` | `HandRight` | `X >= +1.8` (e.g. `(+1.80, 0.20, 0.50)`) |
-| `6` | `Feet` | `Y < -1.0` (e.g. `Y = -1.25`) |
+| `6` | `Feet` | `Y < -1.0` (e.g. `Y = -1.25` to `-1.70`) |
 
 ### `LH_WaveShape` (offset `0x38`, `uint8_t`)
 
 | Value | Name | Character |
 |---|---|---|
-| `0` | `Sine` | Smooth sine wave (general-purpose, recoil, heartbeat, bullet hits). |
-| `1` | `Triangle` | Crisper, slightly rougher (blade slashes, friction, sword parry). |
-| `2` | `Square` | Hard, aggressive rectangular pulse (electric shock, alarm, crisp click). |
-| `3` | `Noise` | Broadband noise (explosions, rain, fire, ground rumble). |
-| `4` | `Impulse` | Single needle spike (short UI click, trigger pull, flashlight). |
+| `0` | `Sine` | Smooth sine wave (general-purpose, recoil, heartbeat, bullet hits; no extra texture modulation). |
+| `1` | `Triangle` | Crisper, slightly rougher (blade slashes, friction, sword parry; `18%` texture modulation on capable bridges). |
+| `2` | `Square` | Hard, aggressive rectangular pulse (electric shock, alarm, crisp click; `32%` modulation). |
+| `3` | `Noise` | Broadband noise (explosions, rain, fire, ground rumble; `26%` quantized noise texture). |
+| `4` | `Impulse` | Single needle spike (short UI click, trigger pull, flashlight; fast post-attack exponential drop). |
 
 ### `LH_Flags` Bitmask (offset `0x10`, `uint16_t`, ABI v1.1+)
 
 | Bit | Hex Mask | C# Name | C / ABI Name | Meaning |
 |---|---|---|---|---|
-| `0` | `0x0001` | `ActiveBraking` | `LH_FLAG_ACTIVE_BRAKING` | 180° reverse-phase braking pulse at decay end (for VCM/LRA actuators). |
+| `0` | `0x0001` | `ActiveBraking` | `LH_FLAG_ACTIVE_BRAKING` | Shortens ERM spin-up hold on TrueGear (`55 -> 35 ms`) and bHaptics (`45 -> 28 ms`) for crisper stops, and enables 180° braking on VCM/LRA actuators. |
 | `1` | `0x0002` | `BypassLimiter` | `LH_FLAG_BYPASS_LIMITER` | Bypasses mixer ducking (e.g. `PlayerDeath`, critical alerts). |
-| `2` | `0x0004` | `Penetration` | `LH_FLAG_PENETRATION` | Switches the payload union to `C.2 Trajectory` (exit vector). |
+| `2` | `0x0004` | `Penetration` | `LH_FLAG_PENETRATION` | Switches the payload union to `C.2 Trajectory` (entry + delayed exit/arrest ballistic synthesis). |
 | `3` | `0x0008` | `Headshot` | `LH_FLAG_HEADSHOT` | Suggests routing to head haptic hardware. |
 | **`4`** | **`0x0010`** | **`PreferEms`** | **`LH_FLAG_PREFER_EMS`** | **Explicitly enables/prefers EMS** on hybrid hardware (gunshot recoil, sharp hits, electric shock, blade cuts). |
 | **`5`** | **`0x0020`** | **`SuppressEms`** | **`LH_FLAG_SUPPRESS_EMS`** | **Explicitly forbids EMS** (vibration only: explosions, rain, heartbeat, fall, UI, flashbang, death). |

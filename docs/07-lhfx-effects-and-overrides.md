@@ -13,7 +13,7 @@ One of the biggest advantages of LibreHaptics is its **hybrid model**:
 flowchart TD
     PKT["Incoming Parametric Packet<br/>(offset 0x3C = effect_hash)"] --> CHECK{"effect_hash != 0?"}
     CHECK -->|"No (0)"| PROC["Play original<br/>procedural packet"]
-    CHECK -->|"Yes"| LUT["Lookup in LhfxAssetRegistry:<br/>1. user_overrides/<br/>2. packs/{gameId}/<br/>3. packs/_global/<br/>(NO SemanticAnalyzer!)"]
+    CHECK -->|"Yes"| LUT["Lookup in LhfxAssetRegistry:<br/>1. overrides/<br/>2. packs/{gameId}/<br/>3. packs/_global/<br/>(NO SemanticAnalyzer!)"]
     LUT -->|"No match"| PROC
     LUT -->|"Found .lhfx"| MUTE{"Has active layers<br/>(enabled && !is_muted)?"}
     MUTE -->|"No (all disabled)"| SILENT["Intentional Mute<br/>0 voices (do NOT fall back to procedural!)"]
@@ -88,7 +88,7 @@ Every semantically distinct variant should have its **own unique tag** so player
 
 ## 4. Anatomy of an `.lhfx` File (LHFX v1.1)
 
-An `.lhfx` file is a UTF-8 **JSON** document. Accepted `lhfx_version` values: `"1.1"` (plus backward-compatible `"1.0"` and `"1.0-RC1"`).
+An `.lhfx` file is a UTF-8 **JSON** document. Accepted `lhfx_version` values: `"1.1"` (plus backward-compatible `"1.0"` and `"1.0-RC1"`). Note that `freq_glide_hz` in `.lhfx` layers is clamped to `[-300.0 .. +300.0]` Hz by `LhfxAssetRegistry`.
 
 Key trick for directional effects (such as incoming hits):
 - Set `"mode": "tcs_point"` and **`"default_position": null`** (or omit `default_position`). The layer then **inherits the live 3D `entry_pos` from the game's UDP packet**.
@@ -167,6 +167,7 @@ If a player does not want to feel footsteps (`Footstep`), an `.lhfx` file with `
 - **`telemetry_bindings`:** dictionary of dynamic formulas (`FastFormulaCompiler`), e.g. `"dynamic_energy": "Clamp(last_damage / 50.0, 0.2, 1.5)"`, referenced in parameters as `"$dynamic_energy"`.
 - **`spatial.keyframes`:** animates 3D position and `spread_radius` over time (`time_ms`, `position`, `spread_radius`, `energy_multiplier`).
 - **`parameters.motor_frames`:** 2D simple mode (per-motor frame sequences with `start_ms`, `duration_ms`, `motor_intensities`, and `transition_mode`: `step` / `linear` / `smoothstep`). A layer using `motor_frames` should always keep valid `envelope` and `spatial` fields as a fallback for other vests.
+- **Legacy converters:** the main `LibreHaptics` repository also includes `LibreHaptics.Creator.Converters` for converting legacy `.tact` / `.owo` / TrueGear assets into `.lhfx`.
 
 ---
 

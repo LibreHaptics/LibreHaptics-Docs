@@ -22,25 +22,25 @@ Works out of the box across Meta Quest (Horizon OS / Android), Linux (both nativ
 
 ---
 
-## 2. Dual-Transport: 128 KB Shared Memory (Desktop Windows, Linux, and Planned Proton SHM)
+## 2. Dual-Transport: 128 KB Shared Memory (Desktop Windows, Linux, and Proton)
 
-`LibreHaptics Player Desktop` (Windows & Linux) exposes a **128 KB lock-free SPSC Shared Memory segment** for sub-microsecond transport, reverse device telemetry (`LH_DeviceTelemetry`, offset `0x1FF00`), and future `DirectPCM` streams (Track B, `0x10000`).
+`LibreHaptics Player Desktop` (Windows & Linux) exposes a **128 KB lock-free SPSC Shared Memory segment** (`LH_IpcConstants` in `LibreHaptics.Common`) for sub-microsecond transport, reverse device telemetry (`LH_DeviceTelemetry`, offset `0x1FF00`), and future `DirectPCM` streams (Track B, `0x10000`).
 
 ### Dual-Transport Resolution Order (Windows & Linux / Proton Mods)
 
 Mods running on Desktop (native Windows, native Linux, or Steam Proton/Wine) probe transports in this order (lazily retrying SHM open every ~3 s if the Player starts after the game):
 
-1. **Native OS Shared Memory (live today):**
+1. **Native OS Shared Memory:**
    - **Windows:** `OpenFileMappingA("Local\\LH_SharedHapticInterface_v1")` *(the legacy name `Local\LibreHaptics_Loom_v1` is deprecated)*.
    - **Native Linux:** POSIX `shm_open("/librehaptics_loom_v1", O_RDWR, 0600)` + `mmap`.
-2. **Linux Proton / Wine backing file (`Z:\dev\shm`, *(planned SDK / Linux update)*):**  
-   For Windows binaries running under Steam Proton on Linux (where `OpenFileMappingA` stays private to the Wine prefix's `wineserver`), the planned Dual-Transport extension probes `LH_SHM_PATH` (optional env var override) or **`Z:\dev\shm\librehaptics_loom_v1`**:
-   - Open the file with `CreateFileA(..., GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL)` (in C#: Win32 P/Invoke or `FileStream` with `FileShare.ReadWrite | FileShare.Delete`).
+2. **Linux Proton / Wine backing file (`Z:\dev\shm`):**  
+   For Windows binaries running under Steam Proton on Linux (where `OpenFileMappingA` stays private to the Wine prefix's `wineserver`), Dual-Transport clients probe `LH_SHM_PATH` (optional env var override) or **`Z:\dev\shm\librehaptics_loom_v1`**:
+   - Open the file with `CreateFileA(..., GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL)` (in C#: Win32 P/Invoke as in `sdk/csharp/LhClient.cs`).
    - Verify file size `>= 131072` bytes before creating the mapping (guards against races while the Player initializes the file).
-   - Map via `CreateFileMappingA(hFile, NULL, PAGE_READWRITE, 0, 131072, NULL)` + `MapViewOfFile(hMap, FILE_MAP_ALL_ACCESS, 0, 0, 131072)`.
+   - Map via `CreateFileMappingA(hFile, NULL, PAGE_READWRITE, 0, 131072, NULL)` + `MapViewOfFile(hMap, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 131072)`.
    - Wine maps this directly via Linux `mmap(..., MAP_SHARED, ...)` onto the host's `tmpfs` pages in RAM (`0600` permissions match because the Proton process runs under the same UID).
-3. **Automatic UDP fallback (`127.0.0.1:19800`, live today):**  
-   If SHM is unavailable (Android/Meta Quest where SELinux blocks `/dev/shm` between APKs, Proton builds prior to Step 2, or strict containers such as Snap that isolate `/dev/shm`), transparently send the exact same 64-byte packets over non-blocking UDP `127.0.0.1:19800`.
+3. **Automatic UDP fallback (`127.0.0.1:19800`):**  
+   If SHM is unavailable (Android/Meta Quest where SELinux blocks `/dev/shm` between APKs, or strict containers such as Snap that isolate `/dev/shm`), transparently send the exact same 64-byte packets over non-blocking UDP `127.0.0.1:19800`.
 
 ### Mandatory SHM Lifecycle & Safety Rules
 - **Verify `magic_signature == 0x4D4F4F4C` (`'LOOM'`) on EVERY write, not only on initial open!**  
@@ -52,7 +52,7 @@ Mods running on Desktop (native Windows, native Linux, or Steam Proton/Wine) pro
 ### 128 KB SHM Memory Map (`131 072 B`)
 
 - **Windows:** `Local\LH_SharedHapticInterface_v1`
-- **Linux / POSIX:** `/librehaptics_loom_v1` (`/dev/shm/librehaptics_loom_v1`; planned Proton path: `Z:\dev\shm\librehaptics_loom_v1`)
+- **Linux / POSIX:** `/librehaptics_loom_v1` (`/dev/shm/librehaptics_loom_v1`; Proton path: `Z:\dev\shm\librehaptics_loom_v1`)
 
 | Byte Range | Size | Structure | Description |
 |---|---|---|---|
@@ -61,7 +61,7 @@ Mods running on Desktop (native Windows, native Linux, or Steam Proton/Wine) pro
 | `0x10000 .. 0x1FEFF` | 65 280 B | `byte[65280]` | Track B circular PCM audio-haptic buffer (Direct VCM) |
 | `0x1FF00 .. 0x1FFFF` | 256 B | `LH_DeviceTelemetry` | Reverse telemetry: `compositor_version`, `active_hardware_mask`, `mixer_saturation_pct`, `thermal_throttle_pct`, `battery_charge_pct`, `active_actuator_count`, `measured_ipc_latency_us`, `estimated_output_latency_ms` |
 
-See [`sdk/csharp/LhClient.cs`](../sdk/csharp/LhClient.cs) for a reference Dual-Transport implementation in C# *(currently implements Windows named SHM + UDP fallback; Proton `Z:\dev\shm` and per-write `magic` checks are part of the upcoming Linux update)*.
+See [`sdk/csharp/LhClient.cs`](../sdk/csharp/LhClient.cs) for a reference 3-tier Dual-Transport implementation in C# (Windows named SHM -> Proton `LH_SHM_PATH` / `Z:\dev\shm\librehaptics_loom_v1` with per-write `magic` validation -> non-blocking UDP fallback).
 
 ---
 

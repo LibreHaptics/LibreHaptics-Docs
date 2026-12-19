@@ -1,6 +1,6 @@
 # 06. Designing Good Haptic Effects
 
-Sending a valid 64-byte packet is only half the job. The other half is making an AWP shot **actually feel different from a Glock**, and ensuring a bullet hit **punches cleanly through rain and heartbeat**. This chapter distills practical tuning lessons from testing on real vests.
+Sending a valid 64-byte packet is only half the job. The other half is making an AWP shot **actually feel different from a Glock**, and ensuring a bullet hit **punches cleanly through rain and heartbeat**. This chapter distills practical tuning lessons from testing on real vests and the current HAL implementation.
 
 ---
 
@@ -10,10 +10,12 @@ The same `LH_EventPacket` drives hardware with very different physical character
 
 | Technology / Hardware | Real-World Behavior | What This Means for Your Parameters |
 |---|---|---|
-| **TrueGear ME02 (40x ERM on torso)** | Eccentric rotating mass (*coin ERM*) motors. Spin-up takes **~30-40 ms**, they **ignore `base_freq_hz`** (frequency is tied to voltage/power), and each 20-byte BLE frame carries a **1-bit motor mask + 1 global intensity byte**. | 1. On the torso, use **`decay_ms >= 92 ms`** (`115 ms+` for bullet hits). Short `40 ms` pulses feel weak even with HAL's `MinErmHoldMs = 95 ms` and `VibroGamma = 0.60`.<br>2. **Differentiate weapons using `spread_radius`**, not just `base_freq_hz`!<br>3. The encoder cuts off motors below **35% of `maxGain`** so H-VBAP tails do not light up the entire vest. |
-| **bHaptics TactSuit X40 / X16 + Tactosy** | 40 or 16 motors with an **independent 4-bit intensity `0..15` per motor**. Great at rendering spatial gradients and waves. | Larger `spread_radius` values produce smooth rings of energy (strong center, soft outer fade). |
+| **TrueGear ME02 (40x ERM on torso)** | Eccentric rotating mass (*coin ERM*) motors. Spin-up takes **~30-40 ms**, they ignore `base_freq_hz` (`MaxTextureModulationHz = 0`), and each 20-byte BLE frame carries a **1-bit motor mask + hardware `start -> end` intensity ramp**. HAL assists with `MinErmHoldMs = 55 ms` (`35 ms` with `ActiveBraking`), `VibroGamma = 0.82`, cold-start kickstart (`+28%` for `sharpness >= 0.70`), and a **40% of `peakMax`** activation floor (`DefaultActivationFloorRatio = 0.40`). | 1. On the torso, use **`decay_ms >= 92 ms`** (`115 ms+` for bullet hits) so weapons and impacts feel full and distinct.<br>2. **Differentiate weapons using `spread_radius`**, not just `base_freq_hz`.<br>3. Set `ActiveBraking` on crisp taps/shots and high `attack_sharpness` (`>= 0.70`) to trigger cold-start ERM overdrive. |
+| **bHaptics TactSuit X40 / X16 (Air) + Tactosy / Tactosy2 / Tactal** | 40 or 16 torso motors (plus 3/6 arm motors and 6 head motors) with an **independent 4-bit intensity `0..15` per motor**. HAL applies `MinErmHoldMs = 45 ms` (`28 ms` with `ActiveBraking`), `VibroGamma = 0.86`, cold-start kickstart, and **`WaveTextureModulator` (`14 Hz` ceiling)**. | Larger `spread_radius` values produce smooth rings of energy; `wave_shape` (`Triangle`, `Square`, `Noise`, `Impulse`) and `freq_glide_hz` actively modulate texture for voices `>= 80 ms`. |
 | **EMS (TrueGear arm cuffs, future OWO)** | Electrical muscle contraction pulse with **zero spin-up latency (0 ms)**; very sharp and distinct. | Great for crisp physical shocks (`PreferEms`), **very unpleasant** for background noise, rain, water, or UI (always set `SuppressEms`!). |
-| **LRA / VCM *(future Core hardware)*** | Linear / voice-coil actuators responding accurately to Hz, `freq_glide_hz`, `wave_shape`, and `ActiveBraking`. | Always populate realistic `base_freq_hz` (`40-240 Hz`), `freq_glide_hz`, and `wave_shape` so higher-end hardware benefits automatically. |
+| **LRA / VCM / DIY** | Linear / voice-coil actuators (`250 Hz` texture ceiling) and DIY UDP (`12 Hz` ceiling) responding accurately to Hz, `freq_glide_hz`, `wave_shape`, and `ActiveBraking`. | Always populate realistic `base_freq_hz` (`40-240 Hz`), `freq_glide_hz`, and `wave_shape` so capable hardware benefits automatically. |
+
+> **Topology-aware minimum spread (`ComputeMinSpreadForTopology`):** `LoomLiteEngine` automatically clamps `effectiveSpread` up to a topology floor so point hits never fall into dead gaps between actuators (`0.42 m` on 4x5 vests like TrueGear/X40, `0.62 m` on 2x4 vests like X16/OWO, `0.28 m` on Tactal, `0.16 m` on Tactosy).
 
 ---
 
@@ -47,7 +49,7 @@ When you want **pure EMS stimulation only** on hybrid hardware without waking to
 Because TrueGear ERM motors cannot distinguish `80 Hz` from `180 Hz`, players feel the difference between a Glock and an AWP through **motor count (`spread_radius`)**, **duration (`decay_ms`)**, and **energy**:
 
 ```text
-  Pistol (0.36 m)        SMG (0.58 m)         Rifle (0.82 m)        AWP / Shotgun (1.22 m)
+  Pistol (0.36-0.42 m)   SMG (0.58 m)         Rifle (0.82 m)        AWP / Shotgun (1.22 m)
   . . . .                . . # .              . # # #               # # # #  (+ wrap-around
   . . # .                . # # #              . # # #               # # # #   onto back!)
   . . . .                . . . .              . . # .               # # # #
@@ -79,7 +81,7 @@ Most players own **only a vest** (no head strap and no foot trackers). If you se
 For effects that last as long as an ongoing player action (bow draw, *Beat Saber* walls, *Blade & Sorcery* spells, chainsaw, standing in fire):
 
 1. Send refresh frames roughly every **30-50 ms** (NOT every 120 Hz render frame!) with **`ReplaceByHash | Sustained`** and the **same `effect_hash`**:
-   - `ReplaceByHash` replaces the active voice instead of stacking 20 additive copies into the `tanh` limiter.
+   - `ReplaceByHash` replaces the active voice instead of stacking 20 additive copies into the soft-clipper.
    - `Sustained` arms the **`100 ms` `SafetyWatchdog`**: if the game hangs or the player dies suddenly, the engine automatically stops the effect after `100 ms`.
 2. As soon as the action ends (bow release, exiting a wall, pause, death), send a canonical **`Control.StopByHash`** packet with the same hash.
 
@@ -112,19 +114,20 @@ Proven starting points from production LibreHaptics mods (tune as needed for you
 
 ---
 
-## 7. Sidechain Ducking and `SafetyGuard`
+## 7. Sidechain Ducking, Soft-Clipper, and `SafetyGuard`
 
-### Sidechain Ducking in `LoomMixer`
-When you send a packet on **`CriticalImpact (0)`**, the mixer automatically ducks **`Environment (2)`** and **`PlayerVitals (3)`** down to **`-24 dB` (`×0.0631`)**:
-- **Hold:** `80 ms` of full attenuation.
-- **Release:** `150 ms` smooth recovery back to `1.0`.
-- Very quiet ambient voices (below `0.005` after ducking) are culled before H-VBAP to save Quest CPU cycles.
-- `WeaponRecoil (1)` and `UiFeedback (4)` are **not** ducked.
+### Sidechain Ducking and Soft-Clipping in `LoomMixer`
+- When you send a packet on **`CriticalImpact (0)`** with post-bus-gain energy `> 0.30`, the mixer automatically ducks **`Environment (2)`** and **`PlayerVitals (3)`** down to **`-24 dB` (`×0.0631`)**:
+  - **Hold:** `80 ms` of full attenuation.
+  - **Release:** `150 ms` smooth recovery back to `1.0`.
+  - Very quiet ambient voices (below `0.005` after ducking) are culled before H-VBAP to save Quest CPU cycles.
+  - `WeaponRecoil (1)` and `UiFeedback (4)` are **not** ducked.
+- **C1 Knee Soft-Clipper (`SoftClip`):** output gains stay completely linear (`1:1`) up to **`0.80`**, then smoothly saturate into `[0.80 .. 1.0)` via `0.80 + 0.20 * tanh((v - 0.80) / 0.20)`.
 
 ### Hard `SafetyGuard` Limits (Zero-Trust, Non-Bypassable from Mods)
-Aligned with medical standard **IEC 60601-2-10** (values from `SafetyGuard.cs`):
+Software limits inspired by medical standard **IEC 60601-2-10** (values from `SafetyGuard.cs`):
 - Maximum single-pulse EMS charge: **`Q <= 25.0 µC`**.
-- Maximum EMS current: **`80.0 mA`** (further scaled by the user's intensity slider).
+- Maximum EMS current: **`80.0 mA`** (further scaled by the user's `UserMaxCurrentMa` ceiling, default `50.0 mA`).
 - EMS pulse width: **`10 .. 450 µs`**; EMS frequency: **`1 .. 150 Hz`**.
 - **Anti-Tetanus:** after **`2500 ms`** of continuous EMS stimulation, the engine enforces **`1000 ms` of complete EMS relaxation** (the timer resets after a **`200 ms`** pause). For rapid automatic fire, avoid keeping EMS continuously locked on without pauses.
 - **Watchdog:** **`100 ms`** timeout for voices flagged with `Sustained` or `PcmStream`.

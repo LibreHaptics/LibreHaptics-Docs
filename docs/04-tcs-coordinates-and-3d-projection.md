@@ -21,34 +21,34 @@ TCS is a **left-handed `Y-up`** coordinate system (matching local `Transform` sp
  Hand: -1.80   │ [-1 .. 1] │   Hand: +1.80                            │
                └─────┬─────┘                                          ▼
                      │                                         -Z (Back / Spine)
-                  -Y (Feet: -1.25)
+                  -Y (Feet: -1.25..-1.70)
 ```
 
 - **`X`:** `-1.0` = left torso flank, `0.0` = center, `+1.0` = right torso flank. Peripheral extrapolation: arms `±1.40`, hands `±1.80`.
-- **`Y`:** `-1.0` = waist / lower vest edge, `0.0` = mid torso, `+1.0` = collarbone / upper vest edge. Peripheral extrapolation: head `+1.35`, feet `-1.25`.
+- **`Y`:** `-1.0` = waist / lower vest edge, `0.0` = mid torso, `+1.0` = collarbone / upper vest edge. Peripheral extrapolation: head `+1.35` (Tactal), feet `< -1.0` (`-1.58` to `-1.70` on Tactosy Feet).
 - **`Z`:** **`+1.0` = front (chest)**, `0.0` = body centerline / side flank, **`-1.0` = back (spine)**.
 
 ---
 
 ## 2. Canonical Reference Points
 
-These coordinates come directly from `TcsCoordinateSystem.cs`, `TcsVector3.cs`, and `DeviceTopologies.cs`:
+These coordinates come directly from `TcsCoordinateSystem.cs`, `TcsVector3.cs`, and `HardwareTopologyPresets.cs`:
 
 | Anatomical Point | Coordinates `(X, Y, Z)` | `zone_hint` | Typical Use |
 |---|---|---|---|
-| Center chest (front) | `(0.00, 0.20, 1.00)` | `Torso (0)` | Sternum hit, fallback when `hitPos` is unavailable |
+| Center chest (front) | `(0.00, 0.20, 1.00)` | `Torso (0)` | Sternum hit, fallback when `hitPos` is unavailable (`TcsVector3.ChestFront` is `(0, 0.4, 1.0)`) |
 | Upper chest / collarbone | `(0.00, 0.80, 0.90)` | `Torso (0)` | Vest torso layer for *Headshot* / *Flashbang* |
 | Heart (upper-left chest) | `(-0.30, 0.65, 0.95)` | `Torso (0)` | *Lub-dub* heartbeat (rows `R0+R1`, avoids lower ribs `R2`) |
 | Right shoulder pocket | `(+0.48, 0.58, 0.92)` | `Torso (0)` | Rifle stock recoil (right-handed) |
 | Left shoulder pocket | `(-0.48, 0.58, 0.92)` | `Torso (0)` | Rifle stock recoil (left-handed) |
 | Center back | `(0.00, 0.30, -1.00)` | `Torso (0)` | Backstab / hit from behind |
 | Body center (omnidirectional) | `(0.00, 0.00, 0.00)` | `Torso (0)` | `PlayerDeath`, earthquake, fall impact |
-| Head / forehead | `(0.00, 1.35, 0.60)` | `Head (1)` | Headshot, Flashbang, head impact |
+| Head / forehead | `(0.00, 1.35, 0.60)` | `Head (1)` | Headshot, Flashbang, head impact (`Tactal` sits at `Y = 1.35, Z = 1.0`) |
 | Left arm (EMS L / Tactosy L) | `(-1.40, 0.35, 0.25)` | `ArmLeft (2)` | Left-hand recoil / slash / shield block |
 | Right arm (EMS R / Tactosy R) | `(+1.40, 0.35, 0.25)` | `ArmRight (3)` | Right-hand recoil / slash / parry |
 | Left hand / controller L | `(-1.80, 0.20, 0.50)` | `HandLeft (4)` | Trigger click, fine left-hand interaction |
 | Right hand / controller R | `(+1.80, 0.20, 0.50)` | `HandRight (5)` | Trigger click, fine right-hand interaction |
-| Feet / floor | `(0.00, -1.25, 0.00)` | `Feet (6)` | Footsteps, jump landing |
+| Feet / floor | `(0.00, -1.25, 0.00)` | `Feet (6)` | Footsteps, jump landing (`Tactosy Feet` actuators sit at `Y = -1.58..-1.70`) |
 
 Default reference torso dimensions (for exact point-contact hits in meters):
 - `halfTorsoWidth = 0.25 m` (chest width `50 cm`)
@@ -78,9 +78,10 @@ y = clamp(localUp / halfTorsoHeight, -0.85, +0.85)
 - **Do NOT duplicate side hits into 2 packets** (one front, one back).
 
 **Why?** Because `LoomLiteEngine` performs consistent spatial projection onto physical vest matrices automatically:
-1. **Side flanks** (`zone == Torso && |x| > 0.70 && |z| < 0.45`): automatically spans energy across the outer front (`+1.0`) and back (`-1.0`) columns using `wFront = clamp(0.5 + z * 1.5, 0.25, 0.75)`.
-2. **Central / omnidirectional effects** (`|z| < 0.25`, e.g. `PlayerDeath`, `ScreenShake`, fall): symmetrically projects onto both front and back so the spine is not silent.
-3. **Wide shockwaves** (`zone == Torso && spread_radius >= 1.0`): delivers full power on the source side and wraps energy onto the opposite side (`wrapWeight = 0.42 .. 0.65`).
+1. **Side flanks** (`zone == Torso && |x| > 0.70 && |z| < 0.45`): automatically spans energy across the outer front (`+1.0`) and back (`-1.0`) columns using `wFront = clamp(0.5 + z, 0.20, 0.80)`.
+2. **Central / omnidirectional effects** (`|z| < 0.25`, e.g. `PlayerDeath`, `ScreenShake`, fall): symmetrically projects onto both front and back using `wFront = clamp(0.5 + z * 1.5, 0.25, 0.75)` so the spine is not silent.
+3. **Mid-cylinder hits** (`zone == Torso && 0.25 <= |z| < 0.90`): automatically projects `Z` smoothly onto the flat front/back vest planes (`±1.0`).
+4. **Wide shockwaves** (`zone == Torso && spread_radius >= 1.0`): delivers full power on the source side and wraps energy onto the opposite side (`wrapWeight = 0.42 .. 0.65`).
 
 > If a player later wears a vest with dedicated **side rib actuators**, a pure vector `(ux = 1.0, y = 0.2, uz = 0.0)` fires those side actuators directly without requiring any update to your mod.
 
