@@ -85,15 +85,14 @@ luajit examples/06-lua-uevr/uevr_example.lua --demo
 
 ```text
 [13:20:01.104] 127.0.0.1:54312 -> 64 B (1 pkt)
-  #0 CONTROL  op=SetActiveGame  game_id="my-first-mod"
+  #0 CONTROL  op=SetActiveGame(1)  game_id="my-first-mod"
 
 [13:20:01.105] 127.0.0.1:54312 -> 64 B (1 pkt)
-  #0 PARAM    seq=1  bus=CriticalImpact(0)  zone=Torso(0)
-              flags=0x0011 [ActiveBraking, PreferEms]
+  #0 PARAM    seq=1  bus=CriticalImpact(0)  zone=Torso(0)  flags=0x0011 [ActiveBraking, PreferEms]
               pos=TCS(+0.30, +0.45, +0.95)  spread=0.35m
-              energy=0.90  sharp=0.85  freq=120.0Hz (glide -40.0Hz)
-              decay=115.0ms  wave=Sine(0)  hash=0x16C79F56 ("DamageBullet")
-              FRONT [.... / ..#. / .... / .... / ....]   BACK [....]
+              energy=0.90  sharp=0.85  freq=120.0Hz (glide -40.0Hz)  decay=115.0ms  wave=Sine(0)
+              hash=0x848F7330 ("DamageBullet")
+              FRONT [..../..#./..../..../....]  BACK [..../..../..../..../....]
 ```
 
 > If no `WARN:` lines appear in the sniffer output, your packet is 100% valid structurally and semantically.
@@ -102,10 +101,10 @@ luajit examples/06-lua-uevr/uevr_example.lua --demo
 
 ## Step 3: Live Preview on Desktop and Meta Quest
 
-You can verify live motor output inside **LibreHaptics Player** even without a physical vest connected by watching the **2D vest matrix preview (40 motors + 2 EMS channels)** and packet history on the main screen:
+You can verify live motor output inside **LibreHaptics Player** even without a physical vest connected by switching to the **`DEBUG`** tab (the app opens on `MODS` by default) and watching **`LIVE MATRIX` (40 torso motors + 2 arm EMS channels)** and **`RECENT PACKETS (LAST 25)`**:
 
 1. **Desktop PC (Linux native, Steam Proton, or Windows):**
-   - Launch **LibreHaptics Player Desktop**. It listens locally on `127.0.0.1:19800` (and opens 128 KB SHM), so any of the Step 2 `--demo` commands immediately light up the live 2D matrix preview.
+   - Launch **LibreHaptics Player Desktop** and open the **`DEBUG`** tab. It listens locally on `127.0.0.1:19800` (and opens 128 KB SHM), so any of the Step 2 `--demo` commands immediately light up `LIVE MATRIX` and append entries to `RECENT PACKETS (LAST 25)`.
 2. **Mod running on Meta Quest (with `LibreHaptics Player Lite`):**
    - For security, `UdpEventReceiver` inside Player Lite binds to `127.0.0.1:19800` by default, so any mod deployed onto the headset works immediately over local loopback with no Wi-Fi or firewall setup required.
    - *(Note: `adb forward` forwards TCP only, not UDP.)*

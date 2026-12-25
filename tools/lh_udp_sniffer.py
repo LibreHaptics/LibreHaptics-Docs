@@ -26,6 +26,7 @@ from lh_client import (  # noqa: E402
     ZoneHint,
     fnv1a_32,
     pack_parametric,
+    pack_penetration,
     pack_set_active_game,
     pack_stop_by_hash,
 )
@@ -111,12 +112,24 @@ def mini_ascii_torso(x: float, y: float, z: float, spread: float) -> str:
     return f"FRONT [{render_face(1.0)}]  BACK [{render_face(-1.0)}]"
 
 
+def _check_ems_and_suppression_flags(flags: int, idx: int, warns: list[str]) -> None:
+    pref = (flags & 0x0010) != 0
+    supp = (flags & 0x0020) != 0
+    supp_vibro = (flags & 0x0200) != 0
+    if not pref and not supp:
+        warns.append(f"pkt#{idx}: missing explicit PreferEms (0x10) or SuppressEms (0x20) flag")
+    elif pref and supp:
+        warns.append(f"pkt#{idx}: both PreferEms and SuppressEms are set (SuppressEms wins)")
+    if supp and supp_vibro:
+        warns.append(f"pkt#{idx}: both SuppressEms and SuppressVibro are set (hybrid output muted)")
+
+
 def decode_packet(raw64: bytes, idx: int, hash_lookup: dict[int, str]) -> tuple[list[str], list[str]]:
     lines: list[str] = []
     warns: list[str] = []
 
     (
-        _target_ns,
+        target_ns,
         seq,
         bus_id,
         payload_type,
@@ -137,6 +150,8 @@ def decode_packet(raw64: bytes, idx: int, hash_lookup: dict[int, str]) -> tuple[
     if flags & ~0x03FF:
         warns.append(f"pkt#{idx}: reserved bits set in flags=0x{flags:04X}")
 
+    ts_suffix = f"  ts={target_ns}ns" if target_ns != 0 else ""
+
     # Variant C.4: Control
     if payload_type == 3:
         op = raw64[0x24]
@@ -145,27 +160,32 @@ def decode_packet(raw64: bytes, idx: int, hash_lookup: dict[int, str]) -> tuple[
         if op == 1:
             raw_id = raw64[0x28:0x40].split(b"\x00", 1)[0]
             game_id = raw_id.decode("utf-8", errors="replace")
-            lines.append(f'  #{idx} CONTROL  op=SetActiveGame(1)  game_id="{game_id}"')
-            if len(raw_id) == 24:
+            lines.append(f'  #{idx} CONTROL  op=SetActiveGame(1)  game_id="{game_id}"{ts_suffix}')
+            if not game_id.strip():
+                warns.append(f"pkt#{idx}: empty game_id in Control.SetActiveGame")
+            elif len(raw_id) == 24:
                 warns.append(f"pkt#{idx}: game_id is exactly 24 B (verify it was not truncated)")
         elif op == 2:
             if any(b != 0 for b in raw64[0x28:0x3C]):
                 warns.append(f"pkt#{idx}: non-zero padding in Control.StopByHash at 0x28..0x3B")
             eh = struct.unpack_from("<I", raw64, 0x3C)[0]
+            if eh == 0:
+                warns.append(f"pkt#{idx}: Control.StopByHash has effect_hash=0x00000000 (ignored by LoomMixer)")
             label = f' ("{hash_lookup[eh]}")' if eh in hash_lookup else ""
-            lines.append(f"  #{idx} CONTROL  op=StopByHash(2)  hash=0x{eh:08X}{label}")
+            lines.append(f"  #{idx} CONTROL  op=StopByHash(2)  hash=0x{eh:08X}{label}{ts_suffix}")
         else:
-            lines.append(f"  #{idx} CONTROL  op=Unknown({op})")
+            lines.append(f"  #{idx} CONTROL  op=Unknown({op}){ts_suffix}")
             warns.append(f"pkt#{idx}: unknown LH_ControlOp={op}")
         return lines, warns
 
     if payload_type == 1:
         off, cnt, sr, bd, ch, *_ = PCM_STRUCT.unpack_from(raw64, 0x24)
-        lines.append(f"  #{idx} PCM      seq={seq}  offset={off}  samples={cnt}  {sr}Hz {bd}-bit {ch}ch")
+        lines.append(f"  #{idx} PCM      seq={seq}  offset={off}  samples={cnt}  {sr}Hz {bd}-bit {ch}ch{ts_suffix}")
+        warns.append(f"pkt#{idx}: PcmStream (payload_type=1) is ignored by Desktop Player v0.6.0")
         return lines, warns
 
     if payload_type not in (0, 2):
-        lines.append(f"  #{idx} UNKNOWN  payload_type={payload_type} (safely ignored per Postel's Law)")
+        lines.append(f"  #{idx} UNKNOWN  payload_type={payload_type} (safely ignored per Postel's Law){ts_suffix}")
         warns.append(f"pkt#{idx}: unknown payload_type={payload_type}")
         return lines, warns
 
@@ -173,22 +193,74 @@ def decode_packet(raw64: bytes, idx: int, hash_lookup: dict[int, str]) -> tuple[
     zone_str = f"{ZONE_NAMES.get(zone_hint, 'Unknown')}({zone_hint})"
     if bus_id >= 5:
         warns.append(f"pkt#{idx}: unknown bus_id={bus_id} (LoomMixer fallback -> Environment)")
+    if zone_hint >= 7:
+        warns.append(f"pkt#{idx}: unknown zone_hint={zone_hint} (expected 0..6)")
 
+    # Variant C.2: Ballistic Trajectory (Penetration)
     if (flags & 0x0004) != 0 and payload_type == 0:
-        ex, ey, ez, depth, exit_e, *_ = TRAJ_STRUCT.unpack_from(raw64, 0x24)
+        ex, ey, ez, depth, exit_e, *tail8 = TRAJ_STRUCT.unpack_from(raw64, 0x24)
+        for name, val in (
+            ("entry_x", px),
+            ("entry_y", py),
+            ("entry_z", pz),
+            ("spread", spread),
+            ("exit_dir_x", ex),
+            ("exit_dir_y", ey),
+            ("exit_dir_z", ez),
+            ("penetration_depth", depth),
+            ("exit_energy", exit_e),
+        ):
+            if not math.isfinite(val):
+                warns.append(f"pkt#{idx}: non-finite C.2 value {name}={val} (NaN/Inf!)")
+
+        if math.isfinite(spread) and not (0.01 <= spread <= 2.50):
+            warns.append(f"pkt#{idx}: spread_radius={spread:.3f} outside [0.01..2.50] m")
+
+        if math.isfinite(ex) and math.isfinite(ey) and math.isfinite(ez):
+            dir_len = math.sqrt(ex * ex + ey * ey + ez * ez)
+            if not (0.05 <= dir_len <= 1.50):
+                warns.append(
+                    f"pkt#{idx}: C.2 exit_dir length={dir_len:.3f} outside [0.05..1.50] "
+                    "(BallisticTrajectorySolver falls back to C.1)"
+                )
+        if math.isfinite(depth) and not (0.0 < depth <= 2.5):
+            warns.append(
+                f"pkt#{idx}: C.2 penetration_depth={depth:.3f} outside (0.0..2.5] "
+                "(BallisticTrajectorySolver falls back to C.1)"
+            )
+        if math.isfinite(exit_e) and not (0.0 < exit_e <= 2.5):
+            warns.append(
+                f"pkt#{idx}: C.2 exit_energy={exit_e:.3f} outside (0.0..2.5] "
+                "(BallisticTrajectorySolver falls back to C.1)"
+            )
+        if any(b != 0 for b in tail8):
+            warns.append(
+                f"pkt#{idx}: non-zero C.2 reserved bytes at 0x38..0x3F "
+                "(BallisticTrajectorySolver rejects C.2 and falls back to C.1)"
+            )
+
+        _check_ems_and_suppression_flags(flags, idx, warns)
+
         lines.append(
-            f"  #{idx} TRAJECT  seq={seq}  bus={bus_str}  zone={zone_str}  flags=0x{flags:04X} [{format_flags(flags)}]"
+            f"  #{idx} TRAJECT  seq={seq}  bus={bus_str}  zone={zone_str}  flags=0x{flags:04X} [{format_flags(flags)}]{ts_suffix}"
         )
         lines.append(
-            f"              entry=({px:+.2f},{py:+.2f},{pz:+.2f})  exit=({ex:+.2f},{ey:+.2f},{ez:+.2f})  depth={depth:.2f}  exitE={exit_e:.2f}"
+            f"              entry=({px:+.2f},{py:+.2f},{pz:+.2f})  spread={spread:.2f}m  "
+            f"exit=({ex:+.2f},{ey:+.2f},{ez:+.2f})  depth={depth:.2f}  exitE={exit_e:.2f}"
         )
+        if zone_hint == 0:
+            lines.append(f"              {mini_ascii_torso(px, py, pz, spread)}")
         return lines, warns
 
+    # Variant C.1: Parametric (or Legacy payload_type=2)
     energy, sharp, freq, glide, decay, wave, r0, r1, r2, eh = SYNTH_STRUCT.unpack_from(raw64, 0x24)
     if (r0 | r1 | r2) != 0:
         warns.append(f"pkt#{idx}: non-zero synth.reserved=[{r0},{r1},{r2}]")
+    if wave >= 5:
+        warns.append(f"pkt#{idx}: unknown wave_shape={wave} (expected 0..4)")
 
     is_stop_flag = (flags & 0x0080) != 0
+    is_replace_flag = (flags & 0x0040) != 0
     for name, val in (
         ("x", px),
         ("y", py),
@@ -203,21 +275,34 @@ def decode_packet(raw64: bytes, idx: int, hash_lookup: dict[int, str]) -> tuple[
         if not math.isfinite(val):
             warns.append(f"pkt#{idx}: non-finite value {name}={val} (NaN/Inf!)")
 
+    if is_stop_flag and eh == 0:
+        warns.append(f"pkt#{idx}: StopByHash flag set with effect_hash=0x00000000 (ignored by LoomMixer)")
+
     if not is_stop_flag:
+        if is_replace_flag and eh == 0:
+            warns.append(f"pkt#{idx}: ReplaceByHash flag set with effect_hash=0x00000000 (has no effect)")
         if math.isfinite(spread) and not (0.01 <= spread <= 2.50):
             warns.append(f"pkt#{idx}: spread_radius={spread:.3f} outside [0.01..2.50] m")
         if math.isfinite(energy) and (energy < 0.0 or energy > 2.0):
             warns.append(f"pkt#{idx}: energy={energy:.2f} outside recommended [0.0..2.0]")
-        pref = (flags & 0x0010) != 0
-        supp = (flags & 0x0020) != 0
-        if not pref and not supp:
-            warns.append(f"pkt#{idx}: missing explicit PreferEms (0x10) or SuppressEms (0x20) flag")
-        elif pref and supp:
-            warns.append(f"pkt#{idx}: both PreferEms and SuppressEms are set (SuppressEms wins)")
+        if math.isfinite(sharp) and not (0.0 <= sharp <= 1.0):
+            warns.append(f"pkt#{idx}: attack_sharpness={sharp:.2f} outside [0.0..1.0]")
+        if math.isfinite(freq) and not (5.0 <= freq <= 500.0):
+            warns.append(f"pkt#{idx}: base_freq_hz={freq:.1f} outside [5.0..500.0] Hz")
+        if math.isfinite(glide) and not (-450.0 <= glide <= 450.0):
+            warns.append(f"pkt#{idx}: freq_glide_hz={glide:+.1f} outside [-450.0..+450.0] Hz")
+
+        _check_ems_and_suppression_flags(flags, idx, warns)
+
         if math.isfinite(decay) and decay <= 0.0:
             warns.append(f"pkt#{idx}: invalid decay_ms={decay:.1f} ms (must be > 0)")
+        elif math.isfinite(decay) and decay < 1.0:
+            warns.append(f"pkt#{idx}: decay_ms={decay:.1f} ms < 1.0 ms (LoomLiteEngine fallback replaces with 60 ms)")
+        elif math.isfinite(decay) and decay > 10000.0:
+            warns.append(f"pkt#{idx}: decay_ms={decay:.1f} ms exceeds recommended max 10000 ms")
         elif zone_hint == 0 and math.isfinite(decay) and decay < 75.0:
             warns.append(f"pkt#{idx}: short decay_ms={decay:.1f} ms on Torso (TrueGear ERM recommends >= 92 ms)")
+
         if zone_hint == 0 and math.isfinite(px) and math.isfinite(py) and (abs(px) > 1.05 or abs(py) > 1.05):
             warns.append(
                 f"pkt#{idx}: peripheral coordinates ({px:+.2f}, {py:+.2f}) sent with zone_hint=Torso(0) "
@@ -228,7 +313,7 @@ def decode_packet(raw64: bytes, idx: int, hash_lookup: dict[int, str]) -> tuple[
     wave_str = f"{WAVE_NAMES.get(wave, 'Unknown')}({wave})"
     tag = "LEGACY" if payload_type == 2 else "PARAM"
     lines.append(
-        f"  #{idx} {tag:<7}  seq={seq}  bus={bus_str}  zone={zone_str}  flags=0x{flags:04X} [{format_flags(flags)}]"
+        f"  #{idx} {tag:<7}  seq={seq}  bus={bus_str}  zone={zone_str}  flags=0x{flags:04X} [{format_flags(flags)}]{ts_suffix}"
     )
     if not is_stop_flag:
         lines.append(
@@ -246,7 +331,7 @@ def decode_packet(raw64: bytes, idx: int, hash_lookup: dict[int, str]) -> tuple[
 def run_self_test() -> int:
     lookup = {fnv1a_32("Flashlight"): "Flashlight", fnv1a_32("DamageBullet"): "DamageBullet"}
 
-    # 1. Valid Parametric packet -> 0 warnings
+    # 1. Valid C.1 Parametric packet -> 0 warnings
     ok_pkt = pack_parametric(
         x=0.3, y=0.4, z=0.95, spread_radius=0.38, energy=0.9, sharpness=0.9,
         base_freq_hz=140.0, freq_glide_hz=-50.0, decay_ms=115.0, wave_shape=WaveShape.SINE,
@@ -274,13 +359,55 @@ def run_self_test() -> int:
     _, mismatch_warns = decode_packet(mismatch_pkt, 0, lookup)
     assert len(mismatch_warns) == 1, f"Expected 1 zone_hint mismatch warning, got: {mismatch_warns}"
 
-    # 4. Control frames: SetActiveGame + StopByHash
+    # 4. Valid C.2 Penetration packet -> 0 warnings
+    pen_ok = pack_penetration(
+        entry_x=0.25, entry_y=0.25, entry_z=1.0,
+        exit_dir_x=0.0, exit_dir_y=0.0, exit_dir_z=-1.0,
+        penetration_depth=0.75, exit_energy=1.0, spread_radius=0.25,
+        bus_id=BusId.CRITICAL_IMPACT, zone_hint=ZoneHint.TORSO,
+        flags=Flags.ACTIVE_BRAKING | Flags.PREFER_EMS, sequence_id=2,
+    )
+    pen_lines, pen_warns = decode_packet(pen_ok, 0, lookup)
+    assert any("TRAJECT" in l for l in pen_lines) and not pen_warns, f"Unexpected C.2 warnings: {pen_warns}"
+
+    # 5. Invalid C.2 Penetration packet (non-zero tail bytes + zero depth) -> warnings
+    bad_pen = bytearray(pen_ok)
+    struct.pack_into("<f", bad_pen, 0x30, 0.0)   # penetration_depth == 0
+    struct.pack_into("<I", bad_pen, 0x3C, 0xDEADBEEF)  # non-zero 0x38..0x3F
+    _, bad_pen_warns = decode_packet(bytes(bad_pen), 0, lookup)
+    assert len(bad_pen_warns) >= 2, f"Expected >=2 C.2 warnings, got: {bad_pen_warns}"
+
+    # 6. decay_ms < 1.0 fallback + ReplaceByHash with hash==0 + SuppressEms|SuppressVibro
+    quirk_pkt = bytearray(pack_parametric(
+        x=0.0, y=0.0, z=1.0, spread_radius=0.3, energy=0.8, decay_ms=1.0,
+        bus_id=BusId.WEAPON_RECOIL, zone_hint=ZoneHint.ARM_RIGHT,
+        flags=Flags.SUPPRESS_EMS | Flags.SUPPRESS_VIBRO | Flags.REPLACE_BY_HASH,
+        effect_hash=0,
+    ))
+    # Bypass SDK clamping so we verify the sniffer warns on raw packets with decay_ms < 1.0
+    struct.pack_into("<f", quirk_pkt, 0x34, 0.5)
+    _, quirk_warns = decode_packet(bytes(quirk_pkt), 0, lookup)
+    assert len(quirk_warns) == 3, f"Expected 3 quirk warnings, got: {quirk_warns}"
+
+    # 6b. decay_ms == 1.0 is accepted cleanly (no fallback warning)
+    ok_min_decay = pack_parametric(
+        x=1.4, y=0.3, z=0.2, spread_radius=0.3, energy=0.8, decay_ms=1.0,
+        bus_id=BusId.WEAPON_RECOIL, zone_hint=ZoneHint.ARM_RIGHT,
+        flags=Flags.PREFER_EMS,
+        effect_hash=0,
+    )
+    _, ok_min_decay_warns = decode_packet(ok_min_decay, 0, lookup)
+    assert not ok_min_decay_warns, f"Expected 0 warnings for decay_ms=1.0, got: {ok_min_decay_warns}"
+
+    # 7. Control frames: SetActiveGame + StopByHash (valid and hash==0)
     sg_lines, sg_warns = decode_packet(pack_set_active_game("standalone-CSVR"), 0, lookup)
     assert any("standalone-CSVR" in l for l in sg_lines) and not sg_warns
     st_lines, st_warns = decode_packet(pack_stop_by_hash(fnv1a_32("Flashlight")), 0, lookup)
     assert any("Flashlight" in l for l in st_lines) and not st_warns
+    _, st0_warns = decode_packet(pack_stop_by_hash(0), 0, lookup)
+    assert len(st0_warns) == 1, f"Expected hash==0 warning, got: {st0_warns}"
 
-    print("[OK] lh_udp_sniffer.py self-test PASSED")
+    print("[OK] lh_udp_sniffer.py self-test PASSED (C.1, C.2 Trajectory, C.4 Control, quirk checks)")
     return 0
 
 

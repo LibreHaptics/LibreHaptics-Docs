@@ -1,16 +1,17 @@
-# Przykład 08 — Szablony manifestów `librehaptics-mod.json` (`Schema v3`)
+# Example 08: `librehaptics-mod.json` Manifest Templates (`Schema v3`)
 
-Skopiuj odpowiedni plik do katalogu głównego swojego repozytorium jako **`librehaptics-mod.json`**, uzupełnij własne dane i zweryfikuj narzędziem `tools/lh_validate_manifest.py`:
+Copy the appropriate file to the root directory of your repository as **`librehaptics-mod.json`**, fill in your mod details, and validate it using `tools/lh_validate_manifest.py`:
 
-| Plik | Scenariusz |
+| File | Scenario |
 |---|---|
-| [`apk-port.librehaptics-mod.json`](apk-port.librehaptics-mod.json) | Natywny port APK na Quest (z `requiredGameDataPaths`, `requiresUninstallOnSignatureMismatch` i `preservePaths`) |
-| [`saf-mod.librehaptics-mod.json`](saf-mod.librehaptics-mod.json) | Mod plikowy `.jar`/`.zip` do chronionego `/sdcard/Android/data/...` (SAF) + multiplatform `standalone` / `pcvr` / `pc` |
-| [`scotland2-so.librehaptics-mod.json`](scotland2-so.librehaptics-mod.json) | Mod natywny C++ `.so` dla **Scotland2** (np. *Beat Saber* Quest) |
-| [`ingame-manager.librehaptics-mod.json`](ingame-manager.librehaptics-mod.json) | Tryb `install.mode: "in_game_mod_manager"` na Quest + automatyczny `.zip` na PCVR (wzór *Blade & Sorcery*) |
-| [`release-workflow.yml`](release-workflow.yml) | Przykładowy workflow `.github/workflows/release.yml` publikujący wydanie GitHub wraz z plikami `.sha256` |
+| [`apk-port.librehaptics-mod.json`](apk-port.librehaptics-mod.json) | Native APK port on Meta Quest (with `requiredGameDataPaths`, `requiresUninstallOnSignatureMismatch`, and `preservePaths`) |
+| [`saf-mod.librehaptics-mod.json`](saf-mod.librehaptics-mod.json) | File-based `.jar`/`.zip` mod targeting protected `/sdcard/Android/data/...` (SAF) + complete multi-platform `standalone` / `pcvr` / `pc` targets |
+| [`scotland2-so.librehaptics-mod.json`](scotland2-so.librehaptics-mod.json) | Native C++ `.so` mod for **Scotland2** (e.g. *Beat Saber* Quest) |
+| [`ingame-manager.librehaptics-mod.json`](ingame-manager.librehaptics-mod.json) | `install.mode: "in_game_mod_manager"` on Quest + automatic `.zip` with Steam Desktop metadata on PCVR (modeled after *Blade & Sorcery*) |
+| [`pc-proton.librehaptics-mod.json`](pc-proton.librehaptics-mod.json) | Desktop PC / Steam Proton proxy-DLL plugin (`steamAppId`, `protonSupport`, `proton.dllOverrides`, `proton.requiredLoader`, `stripTopDirectory`) |
+| [`release-workflow.yml`](release-workflow.yml) | Sample `.github/workflows/release.yml` workflow (`v*` tag + `workflow_dispatch`) publishing a GitHub Release with `.sha256` checksum files |
 
-## Walidacja wszystkich szablonów
+## Validate All Templates
 
 ```bash
 python3 tools/lh_validate_manifest.py examples/08-manifests/*.json

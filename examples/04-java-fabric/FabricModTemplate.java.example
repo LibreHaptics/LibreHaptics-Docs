@@ -1,6 +1,6 @@
-// Szablon moda klienta Fabric dla Minecraft (QuestCraft / Vivecraft / Desktop)
-// W fabric.mod.json ustaw: "environment": "client"
-// Licencja: MIT OR Apache-2.0
+// Fabric client mod template for Minecraft (QuestCraft / Vivecraft / Desktop)
+// In fabric.mod.json set: "environment": "client"
+// License: MIT OR Apache-2.0
 
 package com.example.myhaptics;
 
@@ -15,10 +15,13 @@ public final class FabricModTemplate implements ClientModInitializer {
 
     private static final int HASH_HEARTBEAT_LUB = LhClient.fnv1a32("HeartbeatLub");
     private static final int HASH_DAMAGE_MELEE  = LhClient.fnv1a32("DamageMelee");
+    private static final int HASH_PLAYER_DEATH  = LhClient.fnv1a32("PlayerDeath");
     private static final int HASH_BOW_DRAW      = LhClient.fnv1a32("BowDraw");
 
     private static LhClient lh;
     private float prevHealth = -1f;
+    private boolean isDead = false;
+    private boolean bowDrawActive = false;
     private int heartbeatTicks = 0;
 
     @Override
@@ -29,19 +32,43 @@ public final class FabricModTemplate implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             ClientPlayerEntity player = client.player;
             if (player == null || player.isSpectator() || client.isPaused()) {
+                if (bowDrawActive) {
+                    lh.sendStopByHash(HASH_BOW_DRAW);
+                    bowDrawActive = false;
+                }
                 prevHealth = -1f;
                 return;
             }
 
             float hp = player.getHealth();
-            if (prevHealth > 0f && hp < prevHealth && hp > 0f) {
+            if (isDead && hp > 0f) {
+                // Player respawned
+                isDead = false;
+                prevHealth = hp;
+                return;
+            }
+
+            if (!isDead && prevHealth > 0f && hp < prevHealth) {
                 float dmg = prevHealth - hp;
                 emitDamage(dmg, 0f, 0.25f, 1.0f);
+                if (hp <= 0f) {
+                    isDead = true;
+                    if (bowDrawActive) {
+                        lh.sendStopByHash(HASH_BOW_DRAW);
+                        bowDrawActive = false;
+                    }
+                    lh.sendParametric(
+                            LhClient.BUS_CRITICAL_IMPACT, LhClient.ZONE_TORSO,
+                            LhClient.FLAG_BYPASS_LIMITER | LhClient.FLAG_SUPPRESS_EMS,
+                            0f, 0f, 0f, 2.00f,
+                            1.20f, 0.40f, 35f, -20f, 480f,
+                            LhClient.WAVE_SINE, HASH_PLAYER_DEATH);
+                }
             }
             prevHealth = hp;
 
-            // Bicie serca przy niskim HP (<= 6.0 = 3 serduszka) — BEZ własnego wątku tła!
-            if (hp > 0f && hp <= 6.0f) {
+            // Heartbeat at low HP (<= 6.0 = 3 hearts) - WITHOUT spawning a background thread!
+            if (!isDead && hp > 0f && hp <= 6.0f) {
                 if (--heartbeatTicks <= 0) {
                     heartbeatTicks = 14; // ~0.7 s @ 20 TPS
                     lh.sendParametric(

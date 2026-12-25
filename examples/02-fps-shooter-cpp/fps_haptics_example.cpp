@@ -1,8 +1,9 @@
 /*
- * Przykład 02 — Realistyczny rdzeń FPS w C++17 (wzorowany na standalone-CSVR)
- * Pokazuje projekcję RH Z-up -> czysty cylinder TCS, klasy broni ERM, batche,
- * niezależne debouncery i post-mortem suppression.
- * Licencja: MIT OR Apache-2.0
+ * Example 02 - Realistic FPS core in C++17 (modeled after standalone-CSVR)
+ * Demonstrates RH Z-up -> pure TCS cylinder projection, ERM weapon classes, batches,
+ * C.2 ballistic penetration, independent debouncers, and post-mortem suppression.
+ * Modes: --self-test | --demo | --parity-hex | --penetration-hex
+ * License: MIT OR Apache-2.0
  */
 
 #include "lh_client.h"
@@ -38,8 +39,8 @@ enum class PickupKind {
     Count    = 4
 };
 
-/* Projekcja prawoskrętnego układu Z-up (GoldSrc / Quake / Source: yaw=0 -> +X przód, +Y lewo)
- * na czysty cylinder torsu TCS (X: -L/+R, Y: -dół/+góra, Z: -plecy/+klatka). */
+/* Projects a right-handed Z-up world (GoldSrc / Quake / Source: yaw=0 -> +X forward, +Y left)
+ * onto the pure TCS torso cylinder (X: -L/+R, Y: -down/+up, Z: -back/+chest). */
 inline Vec3 project_rh_zup_to_tcs(Vec3 source_world, Vec3 chest_world, float yaw_deg, float half_torso_units = 18.0f) {
     float dx = source_world.x - chest_world.x;
     float dy = source_world.y - chest_world.y;
@@ -49,7 +50,7 @@ inline Vec3 project_rh_zup_to_tcs(Vec3 source_world, Vec3 chest_world, float yaw
     float cy = std::cos(rad);
     float sy = std::sin(rad);
 
-    // fwd = (cy, sy, 0), right = (sy, -cy, 0) (bo +Y jest po lewej!)
+    // fwd = (cy, sy, 0), right = (sy, -cy, 0) (because +Y points left!)
     float local_fwd   = dx * cy + dy * sy;
     float local_right = dx * sy - dy * cy;
     float len = std::sqrt(local_fwd * local_fwd + local_right * local_right);
@@ -128,21 +129,21 @@ public:
         LH_EventPacket batch[3];
         size_t count = 0;
 
-        // 1. Dominujące ramię (EMS)
+        // 1. Dominant arm (EMS)
         batch[count++] = lh_make_parametric(
             LH_BUS_WEAPON_RECOIL, dom_zone,
             (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS | extra),
             side * 1.40f, 0.35f, 0.25f, 0.28f,
             arm_energy, 0.92f, freq, glide, arm_decay, LH_WAVE_SINE, hash);
 
-        // 2. Bark / klatka na kamizelce (wibro ERM, decay >= 92 ms)
+        // 2. Shoulder / chest on vest (vibro ERM, decay >= 92 ms)
         batch[count++] = lh_make_parametric(
             LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO,
             (uint16_t)(LH_FLAG_SUPPRESS_EMS | extra),
             side * 0.48f, 0.58f, 0.92f, spread,
             shoulder_energy, 0.88f, freq * 0.85f, glide * 0.8f, torso_decay, LH_WAVE_SINE, hash);
 
-        // 3. Druga ręka stabilizująca (dla broni 2H)
+        // 3. Stabilizing support arm (for 2H weapons)
         if (two_handed && off_energy > 0.0f) {
             batch[count++] = lh_make_parametric(
                 LH_BUS_WEAPON_RECOIL, off_zone,
@@ -163,7 +164,7 @@ public:
 
         bool sent = false;
         if (is_headshot) {
-            // 2-pakietowy batch: głowa + górna klatka/obojczyk dla graczy w samej kamizelce!
+            // 2-packet batch: head + upper chest/collarbone for vest-only players
             uint32_t h = lh_fnv1a_hash("DamageHeadshot");
             LH_EventPacket batch[2];
             batch[0] = lh_make_parametric(
@@ -178,7 +179,7 @@ public:
                 energy * 0.88f, 0.90f, 95.0f, -40.0f, 135.0f, LH_WAVE_SINE, h);
             sent = lh_client_send_batch(&client_, batch, 2u);
         } else {
-            // 1 czysty pakiet na cylindrze (bez duplikowania flank bocznych!)
+            // Single pure cylinder packet (do not duplicate lateral flank hits!)
             LH_EventPacket pkt = lh_make_parametric(
                 LH_BUS_CRITICAL_IMPACT, LH_ZONE_TORSO,
                 (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
@@ -201,6 +202,21 @@ public:
         return sent;
     }
 
+    /* High-caliber through-body ballistic hit using ABI v1.1 C.2 Trajectory */
+    bool on_sniper_penetration(Vec3 attacker_world, Vec3 chest_world, float yaw_deg,
+                               float depth, float exit_energy) {
+        if (is_dead_) return false;
+        Vec3 entry = project_rh_zup_to_tcs(attacker_world, chest_world, yaw_deg);
+        // Bullet travels from attacker into torso -> exit vector points opposite entry (X, Z)
+        LH_EventPacket pkt = lh_make_penetration(
+            LH_BUS_CRITICAL_IMPACT, LH_ZONE_TORSO,
+            (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
+            entry.x, entry.y, entry.z,
+            -entry.x, 0.0f, -entry.z,
+            depth, exit_energy, 0.20f);
+        return lh_client_send(&client_, pkt);
+    }
+
     bool on_flashbang() {
         if (is_dead_) return false;
         uint32_t h = lh_fnv1a_hash("Flashbang");
@@ -215,7 +231,7 @@ public:
             (uint16_t)(LH_FLAG_HEADSHOT | LH_FLAG_SUPPRESS_EMS),
             0.45f, 1.35f, 0.40f, 0.55f,
             0.95f, 0.85f, 220.0f, -60.0f, 220.0f, LH_WAVE_NOISE, h);
-        // 3. warstwa: fala wstrząsowa na górną klatkę dla graczy bez opaski na głowę
+        // 3rd layer: upper-chest shockwave for players without a head strap
         batch[2] = lh_make_parametric(
             LH_BUS_CRITICAL_IMPACT, LH_ZONE_TORSO,
             (uint16_t)LH_FLAG_SUPPRESS_EMS,
@@ -224,7 +240,7 @@ public:
         return lh_client_send_batch(&client_, batch, 3u);
     }
 
-    /* Niezależne debouncery per kategoria pickupu (120 ms) */
+    /* Independent debouncers per pickup category (120 ms) */
     bool on_pickup(PickupKind kind, double now_ms) {
         size_t idx = static_cast<size_t>(kind);
         if (is_dead_ || idx >= static_cast<size_t>(PickupKind::Count)) return false;
@@ -261,7 +277,59 @@ static LH_EventPacket build_parity_packet() {
     return p;
 }
 
+static LH_EventPacket build_penetration_parity_packet() {
+    LH_EventPacket p = lh_make_penetration(
+        LH_BUS_CRITICAL_IMPACT, LH_ZONE_TORSO,
+        (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
+        0.25f, 0.25f, 1.0f,
+        0.0f, 0.0f, -1.0f,
+        0.75f, 1.0f, 0.25f);
+    p.sequence_id = 43u;
+    return p;
+}
+
+static int run_pure_math_checks() {
+    using namespace fps_lh;
+    // Test RH Z-up -> TCS projection (yaw = 0 deg: +X forward, +Y left)
+    Vec3 origin{0, 0, 0};
+    auto f = project_rh_zup_to_tcs({100, 0, 0}, origin, 0.0f);
+    auto b = project_rh_zup_to_tcs({-100, 0, 0}, origin, 0.0f);
+    auto l = project_rh_zup_to_tcs({0, 100, 0}, origin, 0.0f);
+    auto r = project_rh_zup_to_tcs({0, -100, 0}, origin, 0.0f);
+    if (std::fabs(f.z - 1.0f) > 0.01f || std::fabs(b.z + 1.0f) > 0.01f) return 10;
+    if (std::fabs(l.x + 1.0f) > 0.01f || std::fabs(r.x - 1.0f) > 0.01f) return 11;
+
+    // yaw = 90 deg (player faces +Y -> right is +X!)
+    auto r90 = project_rh_zup_to_tcs({100, 0, 0}, origin, 90.0f);
+    if (std::fabs(r90.x - 1.0f) > 0.01f || std::fabs(r90.z) > 0.01f) return 12;
+
+    // C.2 Penetration packet layout check
+    LH_EventPacket pen = build_penetration_parity_packet();
+    if ((pen.flags & LH_FLAG_PENETRATION) == 0u) return 13;
+    const auto *pb = reinterpret_cast<const uint8_t *>(&pen);
+    for (int i = 0x38; i < 64; ++i) {
+        if (pb[i] != 0u) return 14;
+    }
+    return 0;
+}
+
 #if !defined(_WIN32)
+namespace {
+
+struct ScopedFd {
+    int fd = -1;
+    ~ScopedFd() {
+        if (fd >= 0) close(fd);
+    }
+};
+
+struct ScopedCore {
+    fps_lh::FpsHapticsCore &core;
+    ~ScopedCore() { core.shutdown(); }
+};
+
+} // namespace
+
 static std::vector<LH_EventPacket> recv_batch(int rx) {
     uint8_t raw[LH_PACKET_SIZE_BYTES * LH_MAX_BATCH_PACKETS];
     ssize_t n = recv(rx, raw, sizeof(raw), 0);
@@ -277,52 +345,44 @@ static std::vector<LH_EventPacket> recv_batch(int rx) {
 static bool has_explicit_ems(uint16_t flags) {
     bool pref = (flags & LH_FLAG_PREFER_EMS) != 0;
     bool supp = (flags & LH_FLAG_SUPPRESS_EMS) != 0;
-    return pref != supp; // dokładnie jeden bit!
+    return pref != supp; // exactly one bit set!
 }
 
 static int run_self_test() {
     using namespace fps_lh;
+    int pure_rc = run_pure_math_checks();
+    if (pure_rc != 0) return pure_rc;
 
-    // 1. Test projekcji RH Z-up -> TCS (yaw = 0°: +X przód, +Y lewo)
     Vec3 origin{0, 0, 0};
-    auto f = project_rh_zup_to_tcs({100, 0, 0}, origin, 0.0f);
-    auto b = project_rh_zup_to_tcs({-100, 0, 0}, origin, 0.0f);
-    auto l = project_rh_zup_to_tcs({0, 100, 0}, origin, 0.0f);
-    auto r = project_rh_zup_to_tcs({0, -100, 0}, origin, 0.0f);
-    if (std::fabs(f.z - 1.0f) > 0.01f || std::fabs(b.z + 1.0f) > 0.01f) return 10;
-    if (std::fabs(l.x + 1.0f) > 0.01f || std::fabs(r.x - 1.0f) > 0.01f) return 11;
 
-    // yaw = 90° (gracz patrzy w +Y -> prawo to +X!)
-    auto r90 = project_rh_zup_to_tcs({100, 0, 0}, origin, 90.0f);
-    if (std::fabs(r90.x - 1.0f) > 0.01f || std::fabs(r90.z) > 0.01f) return 12;
-
-    // 2. Gniazdo loopback UDP
-    int rx = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (rx < 0) return 20;
+    // 2. Loopback UDP socket (RAII-guarded)
+    ScopedFd rx_guard{ socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP) };
+    if (rx_guard.fd < 0) return 20;
     timeval tv{1, 0};
-    setsockopt(rx, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(rx_guard.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-    if (bind(rx, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) return 21;
+    if (bind(rx_guard.fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) return 21;
     socklen_t alen = sizeof(addr);
-    getsockname(rx, reinterpret_cast<sockaddr *>(&addr), &alen);
+    getsockname(rx_guard.fd, reinterpret_cast<sockaddr *>(&addr), &alen);
     uint16_t port = ntohs(addr.sin_port);
 
     FpsHapticsCore core;
+    ScopedCore core_guard{ core };
     if (!core.init("127.0.0.1", port)) return 22;
-    auto init_pkt = recv_batch(rx);
+    auto init_pkt = recv_batch(rx_guard.fd);
     if (init_pkt.size() != 1 || init_pkt[0].payload_type != LH_PAYLOAD_CONTROL) return 23;
 
-    // 3. Progresja spread_radius klas broni + torso_decay >= 92 ms
+    // 3. Weapon-class spread_radius progression + torso_decay >= 92 ms
     core.on_weapon_fire(WeaponClass::Glock18, false, false);
-    auto glock = recv_batch(rx);
+    auto glock = recv_batch(rx_guard.fd);
     core.on_weapon_fire(WeaponClass::MP5Navy, false, true);
-    auto mp5 = recv_batch(rx);
+    auto mp5 = recv_batch(rx_guard.fd);
     core.on_weapon_fire(WeaponClass::AK47, false, true);
-    auto ak = recv_batch(rx);
+    auto ak = recv_batch(rx_guard.fd);
     core.on_weapon_fire(WeaponClass::AWP, false, true);
-    auto awp = recv_batch(rx);
+    auto awp = recv_batch(rx_guard.fd);
 
     if (glock.size() != 2 || mp5.size() != 3 || ak.size() != 3 || awp.size() != 3) return 30;
     if (!(glock[1].spread_radius < mp5[1].spread_radius &&
@@ -333,57 +393,70 @@ static int run_self_test() {
         ak[1].payload.synth.effect_hash != ak[2].payload.synth.effect_hash) return 33;
     for (const auto &p : ak) if (!has_explicit_ems(p.flags)) return 34;
 
-    // 4. Headshot (2 pakiety) & Flashbang (3 pakiety) z warstwą torsu
+    // 4. Headshot (2 packets), Flashbang (3 packets), and C.2 Sniper Penetration (1 packet)
     core.on_bullet_damage({100, 0, 10}, origin, 0.0f, 45.0f, 55, true);
-    auto hs = recv_batch(rx);
+    auto hs = recv_batch(rx_guard.fd);
     if (hs.size() != 2 || hs[0].zone_hint != LH_ZONE_HEAD || hs[1].zone_hint != LH_ZONE_TORSO) return 40;
 
     core.on_flashbang();
-    auto fb = recv_batch(rx);
+    auto fb = recv_batch(rx_guard.fd);
     if (fb.size() != 3 || fb[2].zone_hint != LH_ZONE_TORSO) return 41;
 
-    // 5. Niezależne debouncery: wszystkie 4 pickupy w t = 1000 ms muszą przejść!
+    if (!core.on_sniper_penetration({100, 0, 0}, origin, 0.0f, 0.85f, 1.1f)) return 42;
+    auto pen = recv_batch(rx_guard.fd);
+    if (pen.size() != 1 || (pen[0].flags & LH_FLAG_PENETRATION) == 0u) return 43;
+    if (std::fabs(pen[0].payload.trajectory.exit_dir[2] + 1.0f) > 0.01f) return 44;
+
+    // 5. Independent debouncers: all 4 pickups at t = 1000 ms must pass!
     if (!core.on_pickup(PickupKind::BuyEquip, 1000.0)) return 50;
     if (!core.on_pickup(PickupKind::Armor,    1000.0)) return 51;
     if (!core.on_pickup(PickupKind::Weapon,   1000.0)) return 52;
     if (!core.on_pickup(PickupKind::Ammo,     1000.0)) return 53;
-    if (core.on_pickup(PickupKind::Ammo,      1050.0)) return 54; // ten sam pickup < 120 ms -> stłumiony
-    for (int i = 0; i < 4; ++i) if (recv_batch(rx).size() != 1) return 55;
+    if (core.on_pickup(PickupKind::Ammo,      1050.0)) return 54; // same pickup < 120 ms -> suppressed
+    for (int i = 0; i < 4; ++i) if (recv_batch(rx_guard.fd).size() != 1) return 55;
 
-    // 6. Kolejność śmierci + post-mortem suppression + RoundStart
+    // 6. Lethal hit ordering + post-mortem suppression + RoundStart
     core.on_bullet_damage({0, -100, 0}, origin, 0.0f, 60.0f, 0, false);
-    auto lethal = recv_batch(rx);
-    auto death  = recv_batch(rx);
+    auto lethal = recv_batch(rx_guard.fd);
+    auto death  = recv_batch(rx_guard.fd);
     if (lethal.size() != 1 || lethal[0].payload.synth.effect_hash != lh_fnv1a_hash("DamageBullet")) return 60;
     if (death.size() != 1  || death[0].payload.synth.effect_hash != lh_fnv1a_hash("PlayerDeath")) return 61;
     if (core.on_bullet_damage({100, 0, 0}, origin, 0.0f, 15.0f, 0, false)) return 62;
     core.on_round_start();
-    if (recv_batch(rx).size() != 1) return 63;
+    if (recv_batch(rx_guard.fd).size() != 1) return 63;
     if (!core.on_bullet_damage({100, 0, 0}, origin, 0.0f, 15.0f, 85, false)) return 64;
-    recv_batch(rx);
+    recv_batch(rx_guard.fd);
 
-    core.shutdown();
-    close(rx);
     std::printf("[OK] C++17 FPS self-test PASSED (tx=%llu, all invariants verified)\n",
                 static_cast<unsigned long long>(core.tx_packets()));
     return 0;
 }
 #endif
 
+static void print_hex64(const LH_EventPacket &p) {
+    const auto *b = reinterpret_cast<const uint8_t *>(&p);
+    for (int i = 0; i < 64; ++i) std::printf("%02x", b[i]);
+    std::printf("\n");
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--parity-hex") == 0) {
-        LH_EventPacket p = build_parity_packet();
-        const auto *b = reinterpret_cast<const uint8_t *>(&p);
-        for (int i = 0; i < 64; ++i) std::printf("%02x", b[i]);
-        std::printf("\n");
+        print_hex64(build_parity_packet());
+        return 0;
+    }
+    if (argc >= 2 && std::strcmp(argv[1], "--penetration-hex") == 0) {
+        print_hex64(build_penetration_parity_packet());
         return 0;
     }
     if (argc >= 2 && std::strcmp(argv[1], "--self-test") == 0) {
 #if !defined(_WIN32)
         return run_self_test();
 #else
-        std::printf("Loopback --self-test w tym przykladzie jest dla POSIX.\n");
-        return 0;
+        int rc = run_pure_math_checks();
+        if (rc == 0) {
+            std::printf("[OK] C++17 pure math self-test PASSED (loopback socket check is POSIX-only)\n");
+        }
+        return rc;
 #endif
     }
 
@@ -396,8 +469,9 @@ int main(int argc, char **argv) {
     core.on_weapon_fire(fps_lh::WeaponClass::AWP, false, true);
     core.on_bullet_damage({0, -100, 5}, {0, 0, 0}, 0.0f, 32.0f, 68, false);
     core.on_bullet_damage({100, 0, 12}, {0, 0, 0}, 0.0f, 45.0f, 23, true);
+    core.on_sniper_penetration({100, 0, 0}, {0, 0, 0}, 0.0f, 0.85f, 1.1f);
     core.on_flashbang();
-    std::printf("[C++17 demo] Wyslano %llu pakietow na %s:%u\n",
+    std::printf("[C++17 demo] Sent %llu packet(s) to %s:%u\n",
                 static_cast<unsigned long long>(core.tx_packets()), host, port);
     core.shutdown();
     return 0;

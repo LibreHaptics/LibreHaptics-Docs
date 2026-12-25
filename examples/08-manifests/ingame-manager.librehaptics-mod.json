@@ -3,8 +3,8 @@
   "id": "mod-MyUnityVR",
   "name": "MyUnityVR (Standalone & PCVR)",
   "version": "1.0.0",
-  "author": "TwojNick",
-  "description": "Pełna haptyka 3D dla MyUnityVR. Na Quest instalacja przez wbudowany menedżer modów w grze; na PCVR automatyczny ZIP.",
+  "author": "YourHandle",
+  "description": "Full 3D haptics for MyUnityVR. Installed via the built-in in-game mod manager on Quest; automatic ZIP install on PCVR.",
   "protocols": ["LH Native"],
   "categories": ["standalone", "pcvr"],
   "targets": {
@@ -24,7 +24,7 @@
       "install": {
         "mode": "in_game_mod_manager",
         "badge": "IN-GAME MOD",
-        "instructions": "Uruchom MyUnityVR -> Mods -> wyszukaj \"LibreHaptics\" i zainstaluj mod bezpośrednio w grze.",
+        "instructions": "Launch MyUnityVR -> Mods -> search for \"LibreHaptics\" and install the mod directly in-game.",
         "steps": []
       },
       "uninstall": {
@@ -34,6 +34,14 @@
       }
     },
     "pcvr": {
+      "steamAppId": 654321,
+      "steamFolderName": "MyUnityVR",
+      "executableNames": ["MyUnityVR.exe"],
+      "protonSupport": "proton",
+      "installPathHints": [
+        "Steam/steamapps/common/MyUnityVR"
+      ],
+      "releaseUrl": "https://github.com/YourHandle/mod-MyUnityVR/releases",
       "detection": {
         "matchMode": "all",
         "versionSource": "version_file",

@@ -1,10 +1,11 @@
-// LibreHaptics single-file Dual-Transport client (Windows & Proton 128 KB SHM + non-blocking UDP, ABI v1.1+)
+// LibreHaptics single-file Dual-Transport client (Windows, Proton & Linux 128 KB SHM + non-blocking UDP, ABI v1.1+)
 // Compatible with .NET Framework 4.7.2+, .NET Standard 2.0 (Unity Mono / IL2CPP), and .NET 6/8 (C# 7.3+).
 // No unsafe code, no System.IO.MemoryMappedFiles dependency, zero hot-path allocations, zero background threads.
 // License: MIT OR Apache-2.0
 
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -106,10 +107,18 @@ namespace LibreHaptics.Sdk
         public LhWaveShape WaveShape;
         public uint EffectHash;
 
+        // Variant C.2: Ballistic Trajectory (Flags has LhFlags.Penetration; bytes 0x38..0x3F remain 0)
+        public float ExitDirX;
+        public float ExitDirY;
+        public float ExitDirZ;
+        public float PenetrationDepth;
+        public float ExitEnergy;
+
         // Variant C.4: Control
         public LhControlOp ControlOp;
         public string ControlGameId;
 
+        /// <summary>Builds a sanitized C.1 Parametric packet (strips LhFlags.Penetration).</summary>
         public static LhEventPacket CreateParametric(
             LhBusId bus,
             LhZoneHint zone,
@@ -132,7 +141,7 @@ namespace LibreHaptics.Sdk
                 BusId = bus,
                 PayloadType = LhPayloadType.Parametric,
                 ZoneHint = zone,
-                Flags = flags,
+                Flags = flags & ~LhFlags.Penetration,
                 EntryPosX = IsFinite(x) ? x : 0f,
                 EntryPosY = IsFinite(y) ? y : 0f,
                 EntryPosZ = IsFinite(z) ? z : 1f,
@@ -144,6 +153,60 @@ namespace LibreHaptics.Sdk
                 DecayMs = ClampFinite(decayMs, 1f, 10000f, 95f),
                 WaveShape = waveShape,
                 EffectHash = effectHash
+            };
+        }
+
+        /// <summary>
+        /// Builds a sanitized C.2 Ballistic Trajectory (Penetration) packet matching LH_EventPacket.CreatePenetration.
+        /// Always sets LhFlags.Penetration, normalizes exit direction, and leaves bytes 0x38..0x3F strictly 0.
+        /// </summary>
+        public static LhEventPacket CreatePenetration(
+            LhBusId bus,
+            LhZoneHint zone,
+            LhFlags flags,
+            float entryX, float entryY, float entryZ,
+            float exitDirX, float exitDirY, float exitDirZ,
+            float penetrationDepth,
+            float exitEnergy,
+            float spreadRadius = 0.16f,
+            uint sequenceId = 0u)
+        {
+            float safeX = IsFinite(entryX) ? entryX : 0f;
+            float safeY = IsFinite(entryY) ? entryY : 0f;
+            float safeZ = IsFinite(entryZ) ? entryZ : 1.0f;
+
+            float nx = 0f;
+            float ny = 0f;
+            float nz = safeZ < 0f ? 1.0f : -1.0f;
+            if (IsFinite(exitDirX) && IsFinite(exitDirY) && IsFinite(exitDirZ))
+            {
+                float lenSq = exitDirX * exitDirX + exitDirY * exitDirY + exitDirZ * exitDirZ;
+                if (IsFinite(lenSq) && lenSq > 1e-6f)
+                {
+                    float len = (float)Math.Sqrt(lenSq);
+                    nx = exitDirX / len;
+                    ny = exitDirY / len;
+                    nz = exitDirZ / len;
+                }
+            }
+
+            return new LhEventPacket
+            {
+                TargetDisplayTimeNs = 0ul,
+                SequenceId = sequenceId,
+                BusId = bus,
+                PayloadType = LhPayloadType.Parametric,
+                ZoneHint = zone,
+                Flags = flags | LhFlags.Penetration,
+                EntryPosX = safeX,
+                EntryPosY = safeY,
+                EntryPosZ = safeZ,
+                SpreadRadius = ClampFinite(spreadRadius, 0.01f, 2.50f, 0.16f),
+                ExitDirX = nx,
+                ExitDirY = ny,
+                ExitDirZ = nz,
+                PenetrationDepth = ClampFinite(penetrationDepth, 0f, 1.0f, 0f),
+                ExitEnergy = ClampFinite(exitEnergy, 0f, 2.0f, 0f)
             };
         }
 
@@ -211,6 +274,16 @@ namespace LibreHaptics.Sdk
                 {
                     WriteU32LE(dest, offset + 0x3C, EffectHash);
                 }
+                return;
+            }
+
+            if ((Flags & LhFlags.Penetration) != 0)
+            {
+                WriteF32LE(dest, offset + 0x24, ExitDirX);
+                WriteF32LE(dest, offset + 0x28, ExitDirY);
+                WriteF32LE(dest, offset + 0x2C, ExitDirZ);
+                WriteF32LE(dest, offset + 0x30, PenetrationDepth);
+                WriteF32LE(dest, offset + 0x34, ExitEnergy);
                 return;
             }
 
@@ -294,8 +367,10 @@ namespace LibreHaptics.Sdk
 
     /// <summary>
     /// Thread-safe, non-blocking LibreHaptics client (zero background threads, preallocated buffer).
-    /// When enableWindowsShm is true on Windows/Proton, probes Local\LH_SharedHapticInterface_v1 first,
-    /// then LH_SHM_PATH / Z:\dev\shm\librehaptics_loom_v1 (Proton/Wine), and automatically falls back to UDP.
+    /// When enableWindowsShm is true on loopback (port 19800 or LH_SHM_PATH set):
+    /// - Windows/Proton: probes Local\LH_SharedHapticInterface_v1, then LH_SHM_PATH / Z:\dev\shm\librehaptics_loom_v1.
+    /// - Native Linux: probes LH_SHM_PATH / /dev/shm/librehaptics_loom_v1 via POSIX mmap (zero unsafe code).
+    /// Always falls back automatically to non-blocking UDP (and optional ILhDatagramFallback).
     /// </summary>
     public sealed class LhClient : IDisposable
     {
@@ -303,12 +378,16 @@ namespace LibreHaptics.Sdk
         public const int DefaultPort = 19800;
         public const string WindowsShmName = @"Local\LH_SharedHapticInterface_v1";
         public const string ProtonShmPath = @"Z:\dev\shm\librehaptics_loom_v1";
+        public const string PosixShmPath = "/dev/shm/librehaptics_loom_v1";
         public const uint ShmMagic = 0x4D4F4F4Cu; // 'LOOM'
+        public const uint ShmProtocolVersion = 0x00010000u;
 
+        private const uint ShmProtocolMajorMask = 0xFFFF0000u;
         private const int ShmTotalSize = 131072;
         private const int ShmRingOffset = 256;
         private const long ShmRetryIntervalMs = 3000L;
 
+        // Win32 constants
         private const uint FileMapReadWrite = 0x0006u;        // FILE_MAP_READ | FILE_MAP_WRITE
         private const uint GenericReadWrite = 0xC0000000u;    // GENERIC_READ | GENERIC_WRITE
         private const uint FileShareReadWriteDelete = 0x07u;  // READ | WRITE | DELETE
@@ -317,11 +396,17 @@ namespace LibreHaptics.Sdk
         private const uint PageReadWrite = 0x04u;
         private static readonly IntPtr InvalidHandleValue = new IntPtr(-1);
 
-        [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
-        private static extern IntPtr OpenFileMappingA(uint dwDesiredAccess, bool bInheritHandle, string lpName);
+        // Linux POSIX constants
+        private const int PosixORdwr = 2;
+        private const int PosixProtReadWrite = 3;             // PROT_READ | PROT_WRITE
+        private const int PosixMapShared = 1;                 // MAP_SHARED
+        private static readonly IntPtr PosixMapFailed = new IntPtr(-1);
 
-        [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
-        private static extern IntPtr CreateFileA(
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr OpenFileMappingW(uint dwDesiredAccess, bool bInheritHandle, string lpName);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateFileW(
             string lpFileName, uint dwDesiredAccess, uint dwShareMode,
             IntPtr lpSecurityAttributes, uint dwCreationDisposition,
             uint dwFlagsAndAttributes, IntPtr hTemplateFile);
@@ -329,8 +414,8 @@ namespace LibreHaptics.Sdk
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetFileSizeEx(IntPtr hFile, out long lpFileSize);
 
-        [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
-        private static extern IntPtr CreateFileMappingA(
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateFileMappingW(
             IntPtr hFile, IntPtr lpFileMappingAttributes, uint flProtect,
             uint dwMaximumSizeHigh, uint dwMaximumSizeLow, string lpName);
 
@@ -345,10 +430,25 @@ namespace LibreHaptics.Sdk
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr hObject);
 
+        [DllImport("libc", EntryPoint = "open", CharSet = CharSet.Ansi, SetLastError = true)]
+        private static extern int PosixOpen(string pathname, int flags);
+
+        [DllImport("libc", EntryPoint = "close", SetLastError = true)]
+        private static extern int PosixClose(int fd);
+
+        [DllImport("libc", EntryPoint = "mmap", SetLastError = true)]
+        private static extern IntPtr PosixMmap(IntPtr addr, UIntPtr length, int prot, int flags, int fd, IntPtr offset);
+
+        [DllImport("libc", EntryPoint = "munmap", SetLastError = true)]
+        private static extern int PosixMunmap(IntPtr addr, UIntPtr length);
+
         private readonly object _syncRoot = new object();
         private readonly byte[] _scratch = new byte[LhEventPacket.PacketSizeBytes * LhEventPacket.MaxBatchPackets];
+        private readonly byte[] _announceScratch = new byte[LhEventPacket.PacketSizeBytes];
         private readonly LhEventPacket[] _singleSlot = new LhEventPacket[1];
-        private readonly bool _enableWindowsShm;
+        private readonly bool _isWindows;
+        private readonly bool _isLinux;
+        private readonly bool _enableShm;
         private readonly Func<string, int, ILhDatagramFallback> _fallbackFactory;
         private readonly string _host;
         private readonly int _port;
@@ -362,13 +462,24 @@ namespace LibreHaptics.Sdk
         private IntPtr _shmView = IntPtr.Zero;
         private uint _shmCapacity = 1020u;
         private long _lastShmTryMs = -ShmRetryIntervalMs;
+        private string _lastGameId;
 
         private uint _nextSeq = 1u;
         private bool _disposed;
 
         public long PacketsSent { get; private set; }
+        public long ShmPacketsSent { get; private set; }
         public long SendErrors { get; private set; }
+        public bool IsShmAttached
+        {
+            get { lock (_syncRoot) { return _shmView != IntPtr.Zero; } }
+        }
 
+        /// <param name="enableWindowsShm">
+        /// Enables native 128 KB Shared Memory transport (Windows, Proton/Wine, and Linux POSIX)
+        /// when targeting loopback on DefaultPort (19800) or when LH_SHM_PATH is set.
+        /// Parameter name kept as enableWindowsShm for source backward compatibility.
+        /// </param>
         public LhClient(
             string host = DefaultHost,
             int port = DefaultPort,
@@ -377,7 +488,13 @@ namespace LibreHaptics.Sdk
         {
             _host = string.IsNullOrWhiteSpace(host) ? DefaultHost : host.Trim();
             _port = (port > 0 && port <= 65535) ? port : DefaultPort;
-            _enableWindowsShm = enableWindowsShm && RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
+            _isWindows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
+            _isLinux = RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
+
+            bool isLoopback = _host.Equals(DefaultHost, StringComparison.Ordinal) ||
+                              _host.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+            bool hasEnvShm = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LH_SHM_PATH"));
+            _enableShm = enableWindowsShm && (_isWindows || _isLinux) && isLoopback && (_port == DefaultPort || hasEnvShm);
             _fallbackFactory = androidFallbackFactory;
         }
 
@@ -386,41 +503,75 @@ namespace LibreHaptics.Sdk
             lock (_syncRoot)
             {
                 _singleSlot[0] = packet;
-                return SendBatchLocked(_singleSlot, 1);
+                return SendBatchChunkLocked(_singleSlot, 0, 1);
             }
         }
 
-        public bool SendSetActiveGame(string gameId) => Send(LhEventPacket.CreateSetActiveGame(gameId));
+        public bool SendSetActiveGame(string gameId)
+        {
+            string trimmed = string.IsNullOrWhiteSpace(gameId) ? null : gameId.Trim();
+            lock (_syncRoot)
+            {
+                _lastGameId = trimmed;
+                _singleSlot[0] = LhEventPacket.CreateSetActiveGame(trimmed ?? string.Empty);
+                return SendBatchChunkLocked(_singleSlot, 0, 1);
+            }
+        }
 
-        public bool SendStopByHash(uint effectHash) => Send(LhEventPacket.CreateStopByHash(effectHash, asControl: true));
+        public bool SendStopByHash(uint effectHash)
+        {
+            if (effectHash == 0u) return false;
+            return Send(LhEventPacket.CreateStopByHash(effectHash, asControl: true));
+        }
 
         public bool SendBatch(LhEventPacket[] packets, int count)
         {
             lock (_syncRoot)
             {
-                return SendBatchLocked(packets, count);
+                if (_disposed || packets == null || count <= 0) return false;
+                if (count > packets.Length) count = packets.Length;
+
+                bool allOk = true;
+                int offset = 0;
+                while (offset < count)
+                {
+                    int chunk = count - offset;
+                    if (chunk > LhEventPacket.MaxBatchPackets) chunk = LhEventPacket.MaxBatchPackets;
+                    if (!SendBatchChunkLocked(packets, offset, chunk))
+                    {
+                        allOk = false;
+                    }
+                    offset += chunk;
+                }
+                return allOk;
             }
         }
 
-        private bool SendBatchLocked(LhEventPacket[] packets, int count)
+        private bool SendBatchChunkLocked(LhEventPacket[] packets, int startIndex, int count)
         {
             if (_disposed || packets == null || count <= 0) return false;
-            if (count > packets.Length) count = packets.Length;
-            if (count > LhEventPacket.MaxBatchPackets) count = LhEventPacket.MaxBatchPackets;
 
+            bool firstIsSetActiveGame = false;
             for (int i = 0; i < count; i++)
             {
-                LhEventPacket pkt = packets[i];
+                LhEventPacket pkt = packets[startIndex + i];
+                if (i == 0 && pkt.PayloadType == LhPayloadType.Control && pkt.ControlOp == LhControlOp.SetActiveGame)
+                {
+                    firstIsSetActiveGame = true;
+                }
                 if (pkt.SequenceId == 0u && pkt.PayloadType != LhPayloadType.Control)
                 {
-                    pkt.SequenceId = _nextSeq++;
+                    uint seq = _nextSeq++;
+                    if (_nextSeq == 0u) _nextSeq = 1u;
+                    pkt.SequenceId = seq;
                 }
                 pkt.WriteTo(_scratch, i * LhEventPacket.PacketSizeBytes);
             }
 
-            if (_enableWindowsShm && TryWriteShmLocked(count))
+            if (_enableShm && TryWriteShmLocked(count, firstIsSetActiveGame))
             {
                 PacketsSent += count;
+                ShmPacketsSent += count;
                 return true;
             }
 
@@ -435,18 +586,32 @@ namespace LibreHaptics.Sdk
             return false;
         }
 
-        private bool TryOpenShmLocked()
+        private static long NowMs() => (long)((double)Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency);
+
+        private static int GetLinuxOpenFlags()
         {
-            IntPtr hMap = OpenFileMappingA(FileMapReadWrite, false, WindowsShmName);
+            int flags = PosixORdwr;
+            Architecture arch = RuntimeInformation.ProcessArchitecture;
+            if (arch == Architecture.X64 || arch == Architecture.X86)
+            {
+                flags |= 0x20000; // O_NOFOLLOW on Linux x86/x86_64
+            }
+            else if (arch == Architecture.Arm64 || arch == Architecture.Arm)
+            {
+                flags |= 0x10000; // O_NOFOLLOW on Linux arm/arm64
+            }
+            return flags;
+        }
+
+        private bool TryOpenWindowsShmLocked()
+        {
+            IntPtr hMap = OpenFileMappingW(FileMapReadWrite, false, WindowsShmName);
             if (hMap == IntPtr.Zero)
             {
                 string shmPath = Environment.GetEnvironmentVariable("LH_SHM_PATH");
-                if (string.IsNullOrWhiteSpace(shmPath))
-                {
-                    shmPath = ProtonShmPath;
-                }
+                shmPath = string.IsNullOrWhiteSpace(shmPath) ? ProtonShmPath : shmPath.Trim();
 
-                IntPtr hFile = CreateFileA(
+                IntPtr hFile = CreateFileW(
                     shmPath, GenericReadWrite, FileShareReadWriteDelete,
                     IntPtr.Zero, OpenExisting, FileAttributeNormal, IntPtr.Zero);
 
@@ -456,7 +621,7 @@ namespace LibreHaptics.Sdk
                     {
                         if (GetFileSizeEx(hFile, out long fileSize) && fileSize >= ShmTotalSize)
                         {
-                            hMap = CreateFileMappingA(hFile, IntPtr.Zero, PageReadWrite, 0u, (uint)ShmTotalSize, null);
+                            hMap = CreateFileMappingW(hFile, IntPtr.Zero, PageReadWrite, 0u, (uint)ShmTotalSize, null);
                         }
                     }
                     finally
@@ -475,9 +640,13 @@ namespace LibreHaptics.Sdk
                 return false;
             }
 
+            Thread.MemoryBarrier();
+            uint proto = unchecked((uint)Marshal.ReadInt32(view, 0));
             uint magic = unchecked((uint)Marshal.ReadInt32(view, 4));
             uint cap = unchecked((uint)Marshal.ReadInt32(view, 16));
-            if (magic != ShmMagic || cap == 0u || cap > 1020u)
+            if (magic != ShmMagic ||
+                (proto & ShmProtocolMajorMask) != (ShmProtocolVersion & ShmProtocolMajorMask) ||
+                cap == 0u || cap > 1020u)
             {
                 UnmapViewOfFile(view);
                 CloseHandle(hMap);
@@ -490,48 +659,118 @@ namespace LibreHaptics.Sdk
             return true;
         }
 
-        private bool TryWriteShmLocked(int count)
+        private bool TryOpenLinuxShmLocked()
+        {
+            string shmPath = Environment.GetEnvironmentVariable("LH_SHM_PATH");
+            shmPath = string.IsNullOrWhiteSpace(shmPath) ? PosixShmPath : shmPath.Trim();
+
+            try
+            {
+                var info = new FileInfo(shmPath);
+                if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length < ShmTotalSize)
+                {
+                    return false;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+
+            int fd = PosixOpen(shmPath, GetLinuxOpenFlags());
+            if (fd < 0) return false;
+
+            IntPtr view;
+            try
+            {
+                view = PosixMmap(IntPtr.Zero, new UIntPtr((uint)ShmTotalSize), PosixProtReadWrite, PosixMapShared, fd, IntPtr.Zero);
+            }
+            finally
+            {
+                PosixClose(fd);
+            }
+
+            if (view == IntPtr.Zero || view == PosixMapFailed) return false;
+
+            Thread.MemoryBarrier();
+            uint proto = unchecked((uint)Marshal.ReadInt32(view, 0));
+            uint magic = unchecked((uint)Marshal.ReadInt32(view, 4));
+            uint cap = unchecked((uint)Marshal.ReadInt32(view, 16));
+            if (magic != ShmMagic ||
+                (proto & ShmProtocolMajorMask) != (ShmProtocolVersion & ShmProtocolMajorMask) ||
+                cap == 0u || cap > 1020u)
+            {
+                PosixMunmap(view, new UIntPtr((uint)ShmTotalSize));
+                return false;
+            }
+
+            _shmView = view;
+            _shmCapacity = cap;
+            return true;
+        }
+
+        private bool TryPushShmBufferLocked(byte[] src, int count)
+        {
+            Thread.MemoryBarrier();
+            uint head = unchecked((uint)Marshal.ReadInt32(_shmView, 8));
+            uint tail = unchecked((uint)Marshal.ReadInt32(_shmView, 12));
+            uint used = unchecked(head - tail);
+            if (used >= _shmCapacity || (_shmCapacity - used) < (uint)count)
+            {
+                return false; // Ring full: fall back to UDP without overwriting unread slots
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                int slotOffset = ShmRingOffset + (int)(head % _shmCapacity) * LhEventPacket.PacketSizeBytes;
+                Marshal.Copy(src, i * LhEventPacket.PacketSizeBytes, IntPtr.Add(_shmView, slotOffset), LhEventPacket.PacketSizeBytes);
+                unchecked { head++; }
+            }
+            Thread.MemoryBarrier();
+            Marshal.WriteInt32(_shmView, 8, unchecked((int)head));
+            return true;
+        }
+
+        private bool TryWriteShmLocked(int count, bool firstIsSetActiveGame)
         {
             try
             {
+                bool justOpened = false;
                 if (_shmView == IntPtr.Zero)
                 {
-                    long nowMs = (Stopwatch.GetTimestamp() * 1000L) / Stopwatch.Frequency;
+                    long nowMs = NowMs();
                     if (nowMs - _lastShmTryMs < ShmRetryIntervalMs) return false;
                     _lastShmTryMs = nowMs;
 
-                    if (!TryOpenShmLocked()) return false;
+                    bool opened = _isWindows ? TryOpenWindowsShmLocked() : (_isLinux && TryOpenLinuxShmLocked());
+                    if (!opened) return false;
+                    justOpened = true;
                 }
 
                 // Verify magic on every write so Player restarts (unlink + zero magic) trigger immediate fallback
+                Thread.MemoryBarrier();
                 uint currentMagic = unchecked((uint)Marshal.ReadInt32(_shmView, 4));
                 if (currentMagic != ShmMagic)
                 {
                     CloseShmLocked();
+                    _lastShmTryMs = NowMs();
                     return false;
                 }
 
-                uint head = unchecked((uint)Marshal.ReadInt32(_shmView, 8));
-                uint tail = unchecked((uint)Marshal.ReadInt32(_shmView, 12));
-                uint used = unchecked(head - tail);
-                if (used >= _shmCapacity || (_shmCapacity - used) < (uint)count)
+                // Re-announce active game if SHM attached late or after Player restart
+                if (justOpened && !firstIsSetActiveGame && !string.IsNullOrEmpty(_lastGameId))
                 {
-                    return false; // Ring full: fall back to UDP instead of silently dropping
+                    LhEventPacket announce = LhEventPacket.CreateSetActiveGame(_lastGameId);
+                    announce.WriteTo(_announceScratch, 0);
+                    TryPushShmBufferLocked(_announceScratch, 1);
                 }
 
-                for (int i = 0; i < count; i++)
-                {
-                    int slotOffset = ShmRingOffset + (int)(head % _shmCapacity) * LhEventPacket.PacketSizeBytes;
-                    Marshal.Copy(_scratch, i * LhEventPacket.PacketSizeBytes, IntPtr.Add(_shmView, slotOffset), LhEventPacket.PacketSizeBytes);
-                    unchecked { head++; }
-                }
-                Thread.MemoryBarrier();
-                Marshal.WriteInt32(_shmView, 8, unchecked((int)head));
-                return true;
+                return TryPushShmBufferLocked(_scratch, count);
             }
             catch
             {
                 CloseShmLocked();
+                _lastShmTryMs = NowMs();
                 return false;
             }
         }
@@ -560,12 +799,28 @@ namespace LibreHaptics.Sdk
                         {
                             Blocking = false
                         };
+                        if (_isWindows)
+                        {
+                            try
+                            {
+                                const int SioUdpConnReset = unchecked((int)0x9800000C);
+                                _udpSocket.IOControl(SioUdpConnReset, new byte[] { 0 }, null);
+                            }
+                            catch { }
+                        }
                     }
                     return _udpSocket.SendTo(buffer, 0, length, SocketFlags.None, _udpEndPoint) == length;
                 }
-                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.WouldBlock ||
-                ex.SocketErrorCode == SocketError.ConnectionReset ||
-                ex.SocketErrorCode == SocketError.ConnectionRefused)
+                catch (SocketException ex) when (
+                    ex.SocketErrorCode == SocketError.WouldBlock ||
+                    ex.SocketErrorCode == SocketError.ConnectionReset ||
+                    ex.SocketErrorCode == SocketError.ConnectionRefused ||
+                    ex.SocketErrorCode == SocketError.NoBufferSpaceAvailable ||
+                    ex.SocketErrorCode == SocketError.NetworkUnreachable ||
+                    ex.SocketErrorCode == SocketError.HostUnreachable ||
+                    ex.SocketErrorCode == SocketError.Interrupted ||
+                    ex.SocketErrorCode == SocketError.TimedOut ||
+                    ex.SocketErrorCode == SocketError.TryAgain)
                 {
                     return false;
                 }
@@ -599,7 +854,14 @@ namespace LibreHaptics.Sdk
         {
             if (_shmView != IntPtr.Zero)
             {
-                try { UnmapViewOfFile(_shmView); } catch { }
+                if (_isWindows)
+                {
+                    try { UnmapViewOfFile(_shmView); } catch { }
+                }
+                else if (_isLinux)
+                {
+                    try { PosixMunmap(_shmView, new UIntPtr((uint)ShmTotalSize)); } catch { }
+                }
                 _shmView = IntPtr.Zero;
             }
             if (_shmMap != IntPtr.Zero)

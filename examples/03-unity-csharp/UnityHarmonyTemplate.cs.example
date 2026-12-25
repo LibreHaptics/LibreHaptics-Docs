@@ -1,7 +1,7 @@
-// Szablon moda Unity (BepInEx / MelonLoader / LemonLoader + Harmony)
-// Zmień rozszerzenie na .cs i skopiuj wraz z sdk/csharp/LhClient.cs do projektu moda.
-// Zawiera wzorce defensywne + awaryjny fallback AndroidJavaObject dla Meta Quest IL2CPP.
-// Licencja: MIT OR Apache-2.0
+// Unity mod template (BepInEx / MelonLoader / LemonLoader + Harmony)
+// Rename the extension to .cs and copy together with sdk/csharp/LhClient.cs into your mod project.
+// Includes defensive patterns + emergency AndroidJavaObject fallback for Meta Quest IL2CPP.
+// License: MIT OR Apache-2.0
 
 using System;
 using System.Diagnostics;
@@ -12,8 +12,8 @@ using UnityEngine;
 namespace MyGame.LibreHapticsMod
 {
     /// <summary>
-    /// Awaryjny nadajnik UDP przez JNI (java.net.DatagramSocket) dla Meta Quest (IL2CPP),
-    /// aktywowany automatycznie TYLKO jeśli stripping uszkodzi System.Net.Sockets.Socket.
+    /// Emergency UDP transmitter via JNI (java.net.DatagramSocket) for Meta Quest (IL2CPP),
+    /// activated automatically ONLY if managed code stripping breaks System.Net.Sockets.Socket.
     /// </summary>
     internal sealed class AndroidJavaUdpFallback : ILhDatagramFallback
     {
@@ -81,7 +81,7 @@ namespace MyGame.LibreHapticsMod
         {
             if (_client == null || damage <= 0f) return;
 
-            // Defensywnie: Camera.main może być null w czasie ładowania sceny!
+            // Defensively: Camera.main can be null during scene loading!
             Camera cam = Camera.main;
             Vector3 chestPos = cam != null
                 ? cam.transform.position - new Vector3(0f, 0.35f, 0f)
@@ -90,14 +90,14 @@ namespace MyGame.LibreHapticsMod
                 ? cam.transform.forward
                 : (playerRoot != null ? playerRoot.forward : Vector3.forward);
 
-            // Tylko poziomy yaw (ignorujemy pitch patrzenia w dół/górę!)
+            // Horizontal yaw only (ignore pitch when looking up/down!)
             fwd.y = 0f;
             if (fwd.sqrMagnitude < 1e-6f) fwd = Vector3.forward;
             fwd.Normalize();
             Vector3 right = new Vector3(fwd.z, 0f, -fwd.x);
 
             float ux = 0f, ty = 0.2f, uz = 1f;
-            // Defensywnie: zawsze sprawdzaj Nullable<T>.HasValue w IL2CPP!
+            // Defensively: always check Nullable<T>.HasValue in IL2CPP!
             if (hitOriginWorld.HasValue)
             {
                 Vector3 d = hitOriginWorld.Value - chestPos;
@@ -120,14 +120,14 @@ namespace MyGame.LibreHapticsMod
 
         public static void LogThrottled(Exception ex)
         {
-            long nowMs = (Stopwatch.GetTimestamp() * 1000L) / Stopwatch.Frequency;
+            long nowMs = (long)((double)Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency);
             if (nowMs - _lastErrorLogMs < 30000L) return;
             _lastErrorLogMs = nowMs;
             UnityEngine.Debug.LogWarning("[LibreHaptics] " + ex.Message);
         }
     }
 
-    // Przykładowy Harmony Patch — podmień nazwy klas/metod na te znalezione w ILSpy
+    // Example Harmony Patch - replace class/method names with those found in ILSpy
     /*
     [HarmonyPatch(typeof(PlayerHealth), nameof(PlayerHealth.TakeDamage))]
     internal static class Patch_PlayerTakeDamage
@@ -136,7 +136,7 @@ namespace MyGame.LibreHapticsMod
         {
             try
             {
-                // Używaj operatora Unity "== null" (nie "is null"!) oraz filtruj lokalnego gracza
+                // Use Unity's "== null" operator (not "is null"!) and filter the local player
                 if (__instance == null || !__instance.IsLocalPlayer || __instance.IsDead) return;
                 HapticsRuntime.EmitDamage(damage, hitPoint, __instance.transform);
             }

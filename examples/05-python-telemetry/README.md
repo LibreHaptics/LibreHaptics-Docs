@@ -12,4 +12,5 @@ Pay attention to the `TelemetryTracker` pattern in `telemetry_bridge.py`: it tra
 python3 examples/05-python-telemetry/telemetry_bridge.py --self-test
 python3 examples/05-python-telemetry/telemetry_bridge.py --demo
 python3 examples/05-python-telemetry/telemetry_bridge.py --parity-hex
+python3 examples/05-python-telemetry/telemetry_bridge.py --penetration-hex
 ```

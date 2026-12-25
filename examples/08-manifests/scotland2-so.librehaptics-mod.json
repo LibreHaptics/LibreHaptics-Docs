@@ -3,8 +3,8 @@
   "id": "standalone-MyRhythmVR",
   "name": "MyRhythmVR (Quest Scotland2)",
   "version": "1.0.0",
-  "author": "TwojNick",
-  "description": "Natywny mod C++ Scotland2 dla MyRhythmVR: cięcia skalowane prędkością, ściany (Sustained), bomby i bicie serca.",
+  "author": "YourHandle",
+  "description": "Native C++ Scotland2 mod for MyRhythmVR: velocity-scaled slices, walls (Sustained), bombs, and heartbeat.",
   "protocols": ["LH Native"],
   "categories": ["standalone"],
   "targets": {

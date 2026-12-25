@@ -11,7 +11,7 @@
   },
   "spatial": {
     "mode": "tcs_point",
-    "default_position": null,
+    "default_position": { "x": 0.48, "y": 0.58, "z": 0.92 },
     "spread_radius": 1.15,
     "attenuation_curve": "gaussian"
   },
@@ -33,7 +33,11 @@
       "parameters": {
         "intensity": 1.0,
         "pulse_width_us": 260,
-        "frequency_hz": 90.0
+        "frequency_hz": 90.0,
+        "pos_x": 1.40,
+        "pos_y": 0.35,
+        "pos_z": 0.25,
+        "spread_radius": 0.28
       }
     },
     {

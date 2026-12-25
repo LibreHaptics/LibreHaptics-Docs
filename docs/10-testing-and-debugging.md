@@ -46,7 +46,7 @@ Bind a local UDP socket in your test on **`127.0.0.1:0`** (letting the OS pick a
 - Lethal damage order: `DamageBullet` first, then `PlayerDeath`, followed by post-mortem suppression until `RoundStart`.
 - Independent debouncers: 4 distinct pickup categories fired back-to-back emit all 4 packets.
 
-*(Practical examples: [`examples/02-fps-shooter-cpp/fps_haptics_example.cpp`](../examples/02-fps-shooter-cpp/fps_haptics_example.cpp) and `standalone-CSVR/test_lh_csvr.cpp`, which runs 486 assertions.)*
+*(Practical examples: [`examples/02-fps-shooter-cpp/fps_haptics_example.cpp`](../examples/02-fps-shooter-cpp/fps_haptics_example.cpp) and `standalone-CSVR/test_lh_csvr.cpp`, which runs 600+ assertions covering ABI, geometry, weapons, C.2 penetration, and Wave 6 invariants.)*
 
 ---
 
@@ -64,15 +64,20 @@ python3 tools/lh_udp_sniffer.py --names DamageBullet,DamageHeadshot,Flashbang,AK
 
 # Or load a list of names from a file (1 name per line)
 python3 tools/lh_udp_sniffer.py --names-file tags.txt
+
+# Run the built-in decoder self-test
+python3 tools/lh_udp_sniffer.py --self-test
 ```
 
 The sniffer automatically prints `WARN:` diagnostics for:
 - datagram lengths not divisible by `64`,
-- non-zero `reserved_*` fields,
+- non-zero `reserved_*` fields or reserved flag bits (`flags & ~0x03FF`),
 - `NaN` / `Infinity` float values,
-- `spread_radius` outside `[0.01 .. 2.50]`,
+- `spread_radius` outside `[0.01 .. 2.50]` or `energy` outside `[0.0 .. 2.0]`,
 - missing explicit `PreferEms` / `SuppressEms` flags (or both set simultaneously),
-- `decay_ms < 75 ms` on `Torso` (may feel weak on TrueGear ERM motors),
+- `decay_ms <= 0 ms`, or `decay_ms < 75 ms` on `Torso` (may feel weak on TrueGear ERM motors),
+- peripheral coordinates (`|x| > 1.05` or `|y| > 1.05`) sent with `zone_hint = Torso (0)`,
+- `Control` frame issues (non-zero `control.reserved` / `StopByHash` padding, `24 B` `game_id` truncation check, unknown `LH_ControlOp`),
 - `bus_id >= 5` (falls back to `Environment`),
 - unknown `payload_type > 3` (ignored per Postel's Law).
 
@@ -118,13 +123,23 @@ What to look for in the output:
 ### Live Logs (`adb logcat`)
 
 ```bash
-adb logcat -s MyModTag:I LoomService:I AndroidRuntime:E
+adb logcat -s MyModTag:I LibreHapticsBinder:I AndroidRuntime:E
 ```
 
-### Built-In Diagnostics in LibreHaptics Player
-- **2D Vest Matrix Preview (main screen):** visualizes all 40 torso motors (20 front + 20 back) and 2 arm EMS channels **even with no physical vest connected**.
-- **Settings -> Debug packet log:** records incoming packets to `packet_history.jsonl`, which you can pull via `adb pull` and inspect on PC.
-- **`GAME:` badge in the top bar:** confirms that `LoomBindService` or `Control.SetActiveGame` properly identified your game.
+*(Note: `sdk/android/LoomServiceBinder.java` logs connection events under the tag `LibreHapticsBinder`.)*
+
+### Built-In Diagnostics in LibreHaptics Player (`DEBUG` Tab)
+Switch to the **`DEBUG`** tab in LibreHaptics Player (`MODS` | `ATH` | **`DEBUG`** | `SETTINGS` | `RELAY`) for live diagnostics on both Desktop and Meta Quest:
+- **`IPC & ENGINE` card:** live adaptive clock mode/Hz, active voices, UDP port status, **128 KB SHM status & dropped packets** (Desktop), **BLE TX diagnostics** (writes, failures, timeouts, average ms), and **tracked game process** (Desktop).
+- **`SAFETY & CONTROLS` card:** `SafetyGuard` clamp / anti-tetanus / watchdog counters, live estimated peak EMS charge (`µC / 25.0 µC`), Desktop Kill-Switch hotkey status, plus **`TEST PULSE`** and **`CLEAR LOGS`** buttons.
+- **`PORT CONFLICTS DETECTED` banner:** automatically flags ingress port or IPC issues (e.g. if another process holds UDP `:19800` or if 128 KB SHM is unavailable).
+- **`LIVE MATRIX` (2D Vest Matrix Preview):** visualizes all 40 torso motors (20 front + 20 back) and 2 arm EMS channels plus total packet count **even with no physical vest connected**. Clicking any torso motor or Left/Right Arm EMS bar fires a single-channel test pulse (`TestActuatorChannelCommand`).
+- **`RECENT PACKETS (LAST 25)` & JSONL disk logging:** streams the last 25 decoded packets live and shows the exact `JSONL:` file path. Enable persistent disk logging under **`Settings -> SYSTEM & DSP CLOCK -> Save packet log to disk (JSONL)`**:
+  - **Windows:** `%LOCALAPPDATA%\LibreHaptics\logs\packet_history.jsonl`
+  - **Linux:** `${XDG_DATA_HOME:-~/.local/share}/LibreHaptics/logs/packet_history.jsonl`
+  - **Meta Quest:** `/sdcard/Android/data/org.librehaptics.player.quest/files/packet_history.jsonl` (pull with `adb pull`)
+  - Separately, whenever Audio-to-Haptics is active, ATH telemetry samples are written to `ath_telemetry.jsonl` in the same logs directory (independent of the packet log toggle).
+- **`GAME:` badge in the top bar:** confirms that `LoomBindService`, `Control.SetActiveGame`, or Desktop `IProcessWatcher` properly identified your game (strips the `standalone-` prefix and uppercases the ID).
 
 ---
 
@@ -137,8 +152,8 @@ adb logcat -s MyModTag:I LoomService:I AndroidRuntime:E
 | **Back hit feels like a headshot when looking down** | Used the full HMD quaternion (`pitch`+`roll`) instead of horizontal `yaw`. | Flatten the HMD `forward` vector onto the horizontal plane (`y = 0` or `z = 0`) and normalize. |
 | **TrueGear vest feels weak / flat while EMS feels strong** | `decay_ms` too short (`< 70 ms`) or `spread_radius` too small for ERM motors. | Raise torso `decay_ms >= 92 ms` (`DamageBullet >= 115 ms`), differentiate `spread_radius` (`0.36 .. 1.22 m`), and check `MIXER BUSES` sliders. |
 | **`bindService()` returns `false` on Quest** | 1. Binding to `LoomForegroundService` (`exported="false"`).<br>2. Missing `<queries>` in `AndroidManifest.xml` (Android 11+). | Target `org.librehaptics.player.quest.BIND_LOOM_SERVICE` / `LoomBindService` and add `<queries>`. |
-| **`GAME:` badge does not clear after closing the game** | Unbound game keeps sending background packets, or outdated Player Lite. | Use `LoomServiceBinder` for APKs (clears in `OnUnbind`); for non-APK mods, update Player Lite (`v0.5.0+`) and stop sending packets on exit. |
-| **Custom `.lhfx` file does not override the effect** | Mismatched `effect_hash` (e.g. missing lowercase folding) or wrong `packs/{gameId}` folder. | Verify the hash with `python3 tools/lh_hash.py <Name>`, check `metadata.id`, and confirm *Active Pack* in *Settings* is `Auto`. |
+| **`GAME:` badge does not clear after closing the game** | Unbound Quest mod keeps sending background packets, or Desktop manifest is missing `executableNames`. | Use `LoomServiceBinder` for Quest APKs (clears in `OnUnbind`); for unbound Quest mods stop sending on exit (`v0.5.0+` clears after `2.5 s` on UI return); on Desktop declare `executableNames` in `librehaptics-mod.json` so `IProcessWatcher` clears on process exit. |
+| **Custom `.lhfx` file does not override the effect** | Mismatched `effect_hash` (e.g. missing lowercase folding), wrong `packs/{gameId}` folder, or files added without reloading Settings. | Verify the hash with `python3 tools/lh_hash.py <Name>`, check `metadata.id`, confirm *Settings -> Active pack* is **`Auto (follow active game)`**, and click **SAVE & APPLY** (there is no live `FileSystemWatcher` hot-reload). |
 | **A 2H weapon shot triggers `.lhfx` 3 times** | 3 packets were sent via 3 separate `sendto()` calls instead of one `192 B` batch (or used different hashes). | Send all layers of one event in **one UDP datagram** with the **same `effect_hash`**. |
 | **`INSTALL_FAILED_UPDATE_INCOMPATIBLE` on `adb install`** | An existing APK is signed with a different key (e.g. SideQuest build). | Uninstall the old APK (`adb uninstall <pkg>`; `/sdcard/...` data like `/sdcard/xash` remains untouched) and reinstall. Set `requiresUninstallOnSignatureMismatch: true` in your manifest. |
 

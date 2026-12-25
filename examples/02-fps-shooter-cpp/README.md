@@ -1,18 +1,19 @@
-# Przykład 02 — Realistyczny rdzeń FPS w C++17
+# Example 02: Realistic FPS Core in C++17
 
-Wzorowany na produkcyjnym modzie `standalone-CSVR` (Counter-Strike 1.6 VR). Pokazuje:
-- rozdzielenie czystego rdzenia haptycznego (zero nagłówków silnika gry!) od hooków gry,
-- projekcję z układu **prawoskrętnego `Z-up`** (GoldSrc / Quake / Source / idTech4) na **czysty cylinder TCS** (bez spłaszczania `Z` i bez duplikowania boków!),
-- progresję `spread_radius` klas broni pod kamizelki ERM (`Glock < MP5 < AK47 < AWP`) oraz `torso_decay >= 92 ms`,
-- wielopakietowe batche ze wspólnym `effect_hash`: 2H odrzut broni (3 pakiety), `DamageHeadshot` (2 pakiety: głowa + górna klatka), `Flashbang` (3 pakiety: skronie + fala na klatkę),
-- **niezależne debouncery** (zakup / pancerz / broń / amunicja nie tłumią siebie nawzajem!),
-- poprawną kolejność śmiertelnego ciosu (`DamageBullet` → `PlayerDeath`) i *post-mortem suppression* aż do `RoundStart`.
+Modeled after the production `standalone-CSVR` (Counter-Strike 1.6 VR) mod. Demonstrates:
+- separating a pure haptic core (zero game engine headers!) from thin game hooks,
+- projecting from a **right-handed `Z-up`** engine (GoldSrc / Quake / Source / idTech 4) onto the **pure TCS torso cylinder** (no `Z` flattening and no side-hit duplication),
+- weapon-class `spread_radius` progression tuned for ERM vests (`Glock < MP5 < AK47 < AWP`) and `torso_decay >= 92 ms`,
+- multi-packet batches sharing one `effect_hash`: 2H weapon recoil (3 packets), `DamageHeadshot` (2 packets: head + upper chest), `Flashbang` (3 packets: temples + chest shockwave),
+- **independent debouncers** (buy / armor / weapon / ammo pickups never suppress each other),
+- proper lethal hit ordering (`DamageBullet` -> `PlayerDeath`) and post-mortem suppression until `RoundStart`.
 
-## Kompilacja i uruchomienie
+## Building and Running
 
 ```bash
 g++ -std=c++17 -Wall -Wextra -Werror -Isdk/c examples/02-fps-shooter-cpp/fps_haptics_example.cpp -lm -o /tmp/lh_fps_cpp
 /tmp/lh_fps_cpp --self-test
 /tmp/lh_fps_cpp --demo
 /tmp/lh_fps_cpp --parity-hex
+/tmp/lh_fps_cpp --penetration-hex
 ```

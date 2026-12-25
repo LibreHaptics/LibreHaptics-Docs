@@ -3,8 +3,8 @@
   "id": "standalone-MyPort",
   "name": "MyPort VR (Quest Standalone)",
   "version": "1.0.0",
-  "author": "TwojNick",
-  "description": "Natywna integracja LibreHaptics ABI v1.1+ dla MyPort VR: kierunkowe obrażenia 3D, odrzut broni, eksplozje i bicie serca.",
+  "author": "YourHandle",
+  "description": "Native LibreHaptics ABI v1.1+ integration for MyPort VR: directional 3D damage, weapon recoil, explosions, and heartbeat.",
   "protocols": ["LH Native"],
   "categories": ["standalone"],
   "targets": {

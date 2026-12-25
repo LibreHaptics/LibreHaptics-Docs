@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 3,
+  "id": "pc-MyProtonGame",
+  "name": "MyProtonGame (PC / Steam Proton)",
+  "version": "1.0.0",
+  "author": "YourHandle",
+  "description": "BepInEx 5 plugin with LibreHaptics ABI v1.1+ Dual-Transport (Windows & Proton 128 KB SHM + UDP) for MyProtonGame.",
+  "protocols": ["LH Native"],
+  "categories": ["pc"],
+  "targets": {
+    "pc": {
+      "steamAppId": 123456,
+      "steamFolderName": "MyProtonGame",
+      "executableNames": ["MyProtonGame.exe"],
+      "modLoader": "BepInEx 5",
+      "targetScope": "pc-flat",
+      "protonSupport": "proton",
+      "releaseUrl": "https://github.com/YourHandle/pc-MyProtonGame/releases",
+      "note": "Works natively on Windows and under Steam Proton on Linux (Desktop Player applies winhttp=native,builtin to user.reg automatically).",
+      "proton": {
+        "dllOverrides": ["winhttp"],
+        "requiredLoader": {
+          "name": "BepInEx 5",
+          "detectPath": "BepInEx/core/BepInEx.Core.dll",
+          "pluginsPath": "BepInEx/plugins"
+        }
+      },
+      "detection": {
+        "matchMode": "all",
+        "versionSource": "version_file",
+        "rules": [
+          {
+            "type": "version_file",
+            "path": "BepInEx/plugins/LibreHaptics",
+            "fileName": "version.txt"
+          },
+          {
+            "type": "file",
+            "path": "BepInEx/plugins/LibreHaptics",
+            "fileName": "LibreHapticsMyProtonGame.dll"
+          }
+        ]
+      },
+      "install": {
+        "steps": [
+          {
+            "kind": "mod_zip",
+            "fileName": "LibreHaptics-MyProtonGame-1.0.0.zip",
+            "assetPattern": "LibreHaptics-MyProtonGame-*.zip",
+            "targetPath": "BepInEx/plugins/LibreHaptics",
+            "stripTopDirectory": true,
+            "writeVersionMarker": true,
+            "downloadUrl": "",
+            "sha256": ""
+          }
+        ]
+      },
+      "uninstall": {
+        "uninstallApk": false,
+        "removeLocalPack": true,
+        "deleteTrackedFiles": true,
+        "deleteFolders": [
+          "BepInEx/plugins/LibreHaptics"
+        ]
+      }
+    }
+  }
+}

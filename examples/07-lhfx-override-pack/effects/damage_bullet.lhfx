@@ -1,0 +1,44 @@
+{
+  "lhfx_version": "1.1",
+  "metadata": {
+    "id": "DamageBullet",
+    "name": "Directional Bullet Impact (Live TCS Inherit)",
+    "author": "LibreHaptics Community",
+    "version": "1.0.0",
+    "priority": 10,
+    "target_bus": "CRITICAL_IMPACT",
+    "tags": ["damage", "bullet", "directional"]
+  },
+  "spatial": {
+    "mode": "tcs_point",
+    "default_position": null,
+    "spread_radius": 0.38,
+    "attenuation_curve": "gaussian"
+  },
+  "layers": [
+    {
+      "id": "impact_punch_vibro",
+      "modality": "vibro",
+      "enabled": true,
+      "is_muted": false,
+      "time_offset_ms": 0.0,
+      "zone_hint": "Auto",
+      "envelope": {
+        "attack_ms": 1.0,
+        "decay_ms": 115.0,
+        "sustain_level": 0.0,
+        "release_ms": 15.0,
+        "curve_type": "exponential_decay"
+      },
+      "parameters": {
+        "intensity": 0.95,
+        "sharpness": 0.92,
+        "base_freq_hz": 140.0,
+        "freq_glide_hz": -55.0,
+        "wave_shape": "impulse",
+        "active_braking": true,
+        "allow_ems": true
+      }
+    }
+  ]
+}

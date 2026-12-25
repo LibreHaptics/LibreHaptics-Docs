@@ -1,6 +1,6 @@
 """
-LibreHaptics — jednoplikowy, nieblokujący klient UDP (ABI v1.1+, Python 3 stdlib)
-Zero zewnętrznych zależności. Licencja: MIT OR Apache-2.0.
+LibreHaptics - single-file, non-blocking UDP client (ABI v1.1+, Python 3 stdlib)
+Zero external dependencies. License: MIT OR Apache-2.0.
 """
 
 from __future__ import annotations
@@ -19,12 +19,17 @@ MAX_GAME_ID_BYTES = 24
 FNV1A_OFFSET_BASIS = 2166136261
 FNV1A_PRIME = 16777619
 
-# Układ 64 bajtów Little-Endian dla wariantu C.1 (Parametric)
+# 64-byte Little-Endian layout for variant C.1 (Parametric)
 # 0x00: Q (8B), 0x08: I (4B), 0x0C: BBBB (4B), 0x10: HH (4B),
 # 0x14: ffff (16B: x,y,z,spread), 0x24: fffff (20B: energy..decay),
 # 0x38: B3x (4B: wave_shape + reserved[3]), 0x3C: I (4B: effect_hash)
 _PARAMETRIC_STRUCT = struct.Struct("<QIBBBBHHffff fffff B3x I")
 assert _PARAMETRIC_STRUCT.size == PACKET_SIZE_BYTES
+
+# 64-byte Little-Endian layout for variant C.2 (Ballistic Trajectory / Penetration)
+# 0x24: fffff (20B: exit_dir[3], penetration_depth, exit_energy), 0x38..0x3F: 8 zero bytes
+_TRAJECTORY_STRUCT = struct.Struct("<QIBBBBHHffff fffff 8x")
+assert _TRAJECTORY_STRUCT.size == PACKET_SIZE_BYTES
 
 
 class BusId(IntEnum):
@@ -92,8 +97,8 @@ def _clamp_finite(val: float, lo: float, hi: float, fallback: float) -> float:
 
 
 def fnv1a_32(effect_id: str | None) -> int:
-    """Kanoniczny 32-bitowy hash FNV-1a (UTF-8, ASCII A..Z -> a..z).
-    Wektory kontrolne: 'Flashlight' -> 0xE7060113, 'Shotgun2x' -> 0x850757E7.
+    """Canonical 32-bit FNV-1a hash (UTF-8, ASCII A..Z -> a..z).
+    Test vectors: 'Flashlight' -> 0xE7060113, 'Shotgun2x' -> 0x850757E7.
     """
     if not effect_id:
         return 0
@@ -125,10 +130,11 @@ def pack_parametric(
     sequence_id: int = 0,
     target_display_time_ns: int = 0,
 ) -> bytes:
-    """Buduje dokładnie 64-bajtowy pakiet Parametric (wariant C.1)."""
+    """Builds an exact 64-byte Parametric packet (variant C.1; strips Flags.PENETRATION)."""
     px = float(x) if math.isfinite(x) else 0.0
     py = float(y) if math.isfinite(y) else 0.0
     pz = float(z) if math.isfinite(z) else 1.0
+    safe_flags = (int(flags) & ~int(Flags.PENETRATION)) & 0xFFFF
     return _PARAMETRIC_STRUCT.pack(
         int(target_display_time_ns) & 0xFFFFFFFFFFFFFFFF,
         int(sequence_id) & 0xFFFFFFFF,
@@ -136,7 +142,7 @@ def pack_parametric(
         int(PayloadType.PARAMETRIC),
         int(zone_hint) & 0xFF,
         0,  # reserved_byte
-        int(flags) & 0xFFFF,
+        safe_flags,
         0,  # reserved_flags
         px,
         py,
@@ -152,8 +158,62 @@ def pack_parametric(
     )
 
 
+def pack_penetration(
+    *,
+    entry_x: float,
+    entry_y: float,
+    entry_z: float,
+    exit_dir_x: float,
+    exit_dir_y: float,
+    exit_dir_z: float,
+    penetration_depth: float,
+    exit_energy: float,
+    spread_radius: float = 0.16,
+    bus_id: int = BusId.CRITICAL_IMPACT,
+    zone_hint: int = ZoneHint.TORSO,
+    flags: int = Flags.ACTIVE_BRAKING,
+    sequence_id: int = 0,
+    target_display_time_ns: int = 0,
+) -> bytes:
+    """Builds an exact 64-byte C.2 Ballistic Trajectory (Penetration) packet.
+    Sets Flags.PENETRATION, normalizes exit_dir, and keeps bytes 0x38..0x3F strictly zeroed.
+    """
+    px = float(entry_x) if math.isfinite(entry_x) else 0.0
+    py = float(entry_y) if math.isfinite(entry_y) else 0.0
+    pz = float(entry_z) if math.isfinite(entry_z) else 1.0
+
+    nx, ny, nz = 0.0, 0.0, (1.0 if pz < 0.0 else -1.0)
+    dx, dy, dz = float(exit_dir_x), float(exit_dir_y), float(exit_dir_z)
+    if math.isfinite(dx) and math.isfinite(dy) and math.isfinite(dz):
+        len_sq = dx * dx + dy * dy + dz * dz
+        if math.isfinite(len_sq) and len_sq > 1e-6:
+            length = math.sqrt(len_sq)
+            nx, ny, nz = dx / length, dy / length, dz / length
+
+    safe_flags = (int(flags) | int(Flags.PENETRATION)) & 0xFFFF
+    return _TRAJECTORY_STRUCT.pack(
+        int(target_display_time_ns) & 0xFFFFFFFFFFFFFFFF,
+        int(sequence_id) & 0xFFFFFFFF,
+        int(bus_id) & 0xFF,
+        int(PayloadType.PARAMETRIC),
+        int(zone_hint) & 0xFF,
+        0,  # reserved_byte
+        safe_flags,
+        0,  # reserved_flags
+        px,
+        py,
+        pz,
+        _clamp_finite(spread_radius, 0.01, 2.50, 0.16),
+        nx,
+        ny,
+        nz,
+        _clamp_finite(penetration_depth, 0.0, 1.0, 0.0),
+        _clamp_finite(exit_energy, 0.0, 2.0, 0.0),
+    )
+
+
 def pack_set_active_game(game_id: str) -> bytes:
-    """Buduje 64-bajtową ramkę kontrolną SetActiveGame (max 24 bajty UTF-8)."""
+    """Builds a 64-byte Control.SetActiveGame frame (max 24 UTF-8 bytes)."""
     buf = bytearray(PACKET_SIZE_BYTES)
     buf[0x0D] = int(PayloadType.CONTROL)
     buf[0x24] = int(ControlOp.SET_ACTIVE_GAME)
@@ -164,7 +224,7 @@ def pack_set_active_game(game_id: str) -> bytes:
 
 
 def pack_stop_by_hash(effect_hash: int, *, as_control: bool = True) -> bytes:
-    """Buduje 64-bajtową ramkę zatrzymania głosów po effect_hash."""
+    """Builds a 64-byte frame stopping voices by effect_hash."""
     buf = bytearray(PACKET_SIZE_BYTES)
     if as_control:
         buf[0x0D] = int(PayloadType.CONTROL)
@@ -177,18 +237,34 @@ def pack_stop_by_hash(effect_hash: int, *, as_control: bool = True) -> bytes:
 
 
 class LhClient:
-    """Nieblokujący klient UDP LibreHaptics (zero wątków tła, cicha izolacja błędów)."""
+    """Non-blocking LibreHaptics UDP client (zero background threads, silent error isolation)."""
 
     def __init__(self, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
-        self.dest = (host.strip() if host else DEFAULT_HOST, int(port) if port else DEFAULT_PORT)
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._sock.setblocking(False)
+        h = host.strip() if host and host.strip() else DEFAULT_HOST
+        if h.lower() == "localhost":
+            h = DEFAULT_HOST
+        p = int(port) if port and 0 < int(port) <= 65535 else DEFAULT_PORT
+        self.dest = (h, p)
+        self._sock: socket.socket | None = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setblocking(False)
+            self._sock = sock
+        except OSError:
+            self._sock = None
         self._next_seq = 1
         self.packets_sent = 0
         self.send_errors = 0
 
+    def _alloc_seq(self) -> int:
+        seq = self._next_seq
+        self._next_seq = (self._next_seq + 1) & 0xFFFFFFFF
+        if self._next_seq == 0:
+            self._next_seq = 1
+        return seq
+
     def send_raw(self, payload: bytes) -> bool:
-        if not payload or (len(payload) % PACKET_SIZE_BYTES) != 0:
+        if self._sock is None or not payload or (len(payload) % PACKET_SIZE_BYTES) != 0:
             self.send_errors += 1
             return False
         try:
@@ -202,27 +278,57 @@ class LhClient:
         return False
 
     def send_batch(self, packets: list[bytes]) -> bool:
+        """Sends 1..N packets chunked into datagrams of <= MAX_BATCH_PACKETS (8),
+        auto-assigning sequence_id for non-Control packets with sequence_id == 0.
+        """
         if not packets:
             return False
-        return self.send_raw(b"".join(packets[:MAX_BATCH_PACKETS]))
+        prepared: list[bytes] = []
+        for pkt in packets:
+            if len(pkt) != PACKET_SIZE_BYTES:
+                self.send_errors += 1
+                return False
+            payload_type = pkt[0x0D]
+            seq_id = struct.unpack_from("<I", pkt, 0x08)[0]
+            if seq_id == 0 and payload_type != int(PayloadType.CONTROL):
+                patched = bytearray(pkt)
+                struct.pack_into("<I", patched, 0x08, self._alloc_seq())
+                prepared.append(bytes(patched))
+            else:
+                prepared.append(pkt)
+
+        all_ok = True
+        for offset in range(0, len(prepared), MAX_BATCH_PACKETS):
+            chunk = b"".join(prepared[offset : offset + MAX_BATCH_PACKETS])
+            if not self.send_raw(chunk):
+                all_ok = False
+        return all_ok
 
     def send_parametric(self, **kwargs) -> bool:
         if kwargs.get("sequence_id", 0) == 0:
-            kwargs["sequence_id"] = self._next_seq
-            self._next_seq = (self._next_seq + 1) & 0xFFFFFFFF
+            kwargs["sequence_id"] = self._alloc_seq()
         return self.send_raw(pack_parametric(**kwargs))
+
+    def send_penetration(self, **kwargs) -> bool:
+        if kwargs.get("sequence_id", 0) == 0:
+            kwargs["sequence_id"] = self._alloc_seq()
+        return self.send_raw(pack_penetration(**kwargs))
 
     def send_set_active_game(self, game_id: str) -> bool:
         return self.send_raw(pack_set_active_game(game_id))
 
     def send_stop_by_hash(self, effect_hash: int, *, as_control: bool = True) -> bool:
+        if (int(effect_hash) & 0xFFFFFFFF) == 0:
+            return False
         return self.send_raw(pack_stop_by_hash(effect_hash, as_control=as_control))
 
     def close(self) -> None:
-        try:
-            self._sock.close()
-        except OSError:
-            pass
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
 
     def __enter__(self) -> "LhClient":
         return self

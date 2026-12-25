@@ -32,22 +32,22 @@ TCS is a **left-handed `Y-up`** coordinate system (matching local `Transform` sp
 
 ## 2. Canonical Reference Points
 
-These coordinates come directly from `TcsCoordinateSystem.cs`, `TcsVector3.cs`, and `HardwareTopologyPresets.cs`:
+The table below combines engine constants (`TcsCoordinateSystem.cs`, `TcsVector3.cs`, `HardwareTopologyPresets.cs`) with proven production mod conventions:
 
-| Anatomical Point | Coordinates `(X, Y, Z)` | `zone_hint` | Typical Use |
+| Anatomical Point | Recommended `(X, Y, Z)` | `zone_hint` | Source / Engine Constant & Typical Use |
 |---|---|---|---|
-| Center chest (front) | `(0.00, 0.20, 1.00)` | `Torso (0)` | Sternum hit, fallback when `hitPos` is unavailable (`TcsVector3.ChestFront` is `(0, 0.4, 1.0)`) |
-| Upper chest / collarbone | `(0.00, 0.80, 0.90)` | `Torso (0)` | Vest torso layer for *Headshot* / *Flashbang* |
-| Heart (upper-left chest) | `(-0.30, 0.65, 0.95)` | `Torso (0)` | *Lub-dub* heartbeat (rows `R0+R1`, avoids lower ribs `R2`) |
-| Right shoulder pocket | `(+0.48, 0.58, 0.92)` | `Torso (0)` | Rifle stock recoil (right-handed) |
-| Left shoulder pocket | `(-0.48, 0.58, 0.92)` | `Torso (0)` | Rifle stock recoil (left-handed) |
-| Center back | `(0.00, 0.30, -1.00)` | `Torso (0)` | Backstab / hit from behind |
-| Body center (omnidirectional) | `(0.00, 0.00, 0.00)` | `Torso (0)` | `PlayerDeath`, earthquake, fall impact |
-| Head / forehead | `(0.00, 1.35, 0.60)` | `Head (1)` | Headshot, Flashbang, head impact (`Tactal` sits at `Y = 1.35, Z = 1.0`) |
-| Left arm (EMS L / Tactosy L) | `(-1.40, 0.35, 0.25)` | `ArmLeft (2)` | Left-hand recoil / slash / shield block |
-| Right arm (EMS R / Tactosy R) | `(+1.40, 0.35, 0.25)` | `ArmRight (3)` | Right-hand recoil / slash / parry |
-| Left hand / controller L | `(-1.80, 0.20, 0.50)` | `HandLeft (4)` | Trigger click, fine left-hand interaction |
-| Right hand / controller R | `(+1.80, 0.20, 0.50)` | `HandRight (5)` | Trigger click, fine right-hand interaction |
+| Center chest (front) | `(0.00, 0.20, 1.00)` | `Torso (0)` | Sternum hit / fallback (`TcsVector3.ChestFront` is `(0.0, 0.4, 1.0)`) |
+| Upper chest / collarbone | `(0.00, 0.80, 0.90)` | `Torso (0)` | Mod convention: vest torso layer for *Headshot* / *Flashbang* |
+| Heart (upper-left chest) | `(-0.30, 0.65, 0.95)` | `Torso (0)` | Mod convention: *Lub-dub* heartbeat on upper rows `R0+R1` (`SemanticAnalyzer` uses `(-0.30, 0.25, 1.0)`) |
+| Right shoulder pocket | `(+0.48, 0.58, 0.92)` | `Torso (0)` | Mod convention: rifle stock recoil (right-handed) |
+| Left shoulder pocket | `(-0.48, 0.58, 0.92)` | `Torso (0)` | Mod convention: rifle stock recoil (left-handed) |
+| Center back | `(0.00, 0.40, -1.00)` | `Torso (0)` | `TcsVector3.SpineBack` (`(0.0, 0.4, -1.0)`): backstab / hit from behind |
+| Body center (omnidirectional) | `(0.00, 0.00, 0.00)` | `Torso (0)` | `TcsVector3.SolarPlexus`: `PlayerDeath`, earthquake, fall impact |
+| Head / forehead | `(0.00, 1.40, 0.60)` | `Head (1)` | `TcsVector3.Forehead` (`(0.0, 1.4, 0.6)`); `Tactal` actuators sit at `Y = 1.35, Z = 1.0` |
+| Left arm (EMS L / Tactosy L) | `(-1.40, 0.35, 0.25)` | `ArmLeft (2)` | `HardwareTopologyPresets`: left-hand recoil / slash / shield block |
+| Right arm (EMS R / Tactosy R) | `(+1.40, 0.35, 0.25)` | `ArmRight (3)` | `HardwareTopologyPresets`: right-hand recoil / slash / parry |
+| Left hand / controller L | `(-1.80, 0.20, 0.50)` | `HandLeft (4)` | Mod convention (`Tactosy Hands` palm sits at `(-1.80, 0.10, 0.30)`) |
+| Right hand / controller R | `(+1.80, 0.20, 0.50)` | `HandRight (5)` | Mod convention (`Tactosy Hands` palm sits at `(+1.80, 0.10, 0.30)`) |
 | Feet / floor | `(0.00, -1.25, 0.00)` | `Feet (6)` | Footsteps, jump landing (`Tactosy Feet` actuators sit at `Y = -1.58..-1.70`) |
 
 Default reference torso dimensions (for exact point-contact hits in meters):
@@ -77,11 +77,14 @@ y = clamp(localUp / halfTorsoHeight, -0.85, +0.85)
 - **Do NOT flatten `Z` to `±1.0`** (e.g. `z = (uz >= 0) ? 1.0 : -1.0`). Doing so destroys the difference between a 10° frontal shot and an 85° side hit!
 - **Do NOT duplicate side hits into 2 packets** (one front, one back).
 
-**Why?** Because `LoomLiteEngine` performs consistent spatial projection onto physical vest matrices automatically:
+**Why?** Because `LoomLiteEngine` performs consistent spatial projection and zone fallback onto physical hardware topologies automatically:
 1. **Side flanks** (`zone == Torso && |x| > 0.70 && |z| < 0.45`): automatically spans energy across the outer front (`+1.0`) and back (`-1.0`) columns using `wFront = clamp(0.5 + z, 0.20, 0.80)`.
-2. **Central / omnidirectional effects** (`|z| < 0.25`, e.g. `PlayerDeath`, `ScreenShake`, fall): symmetrically projects onto both front and back using `wFront = clamp(0.5 + z * 1.5, 0.25, 0.75)` so the spine is not silent.
-3. **Mid-cylinder hits** (`zone == Torso && 0.25 <= |z| < 0.90`): automatically projects `Z` smoothly onto the flat front/back vest planes (`±1.0`).
-4. **Wide shockwaves** (`zone == Torso && spread_radius >= 1.0`): delivers full power on the source side and wraps energy onto the opposite side (`wrapWeight = 0.42 .. 0.65`).
+2. **Central / omnidirectional effects** (`!isLateralFlank && |z| < 0.25 && zone ∈ {Torso, Head, Feet}`, e.g. `PlayerDeath`, `ScreenShake`, fall): symmetrically projects onto both front and back (clamping `X ∈ [-0.75, 0.75]`, `Y ∈ [-0.80, 0.80]`, normalizing peak to `0.90`, `wFront = clamp(0.5 + z * 1.5, 0.25, 0.75)`). Does **not** trigger for `Arm`/`Hand` packets.
+3. **Mid-cylinder hits** (`!isLateralFlank && !isCenterOmni && !isWideTorsoShockwave && zone == Torso && 0.25 <= |z| < 0.90`): snaps `Z` directly onto the corresponding flat vest plane (`Sign(z) * 1.0`).
+4. **Wide shockwaves** (`!isLateralFlank && !isCenterOmni && zone == Torso && spread_radius >= 1.0`): delivers full power on the source side (clamping `X, Y ∈ [-0.85, 0.85]`) and wraps energy onto the opposite side (`wrapWeight = clamp(0.42 + (effectiveSpread - 1.0) * 0.40, 0.42, 0.65)`).
+5. **Torso bounds guard:** interior torso hits (`|X| <= 0.85 && |Y| <= 0.85`) with weak H-VBAP peak (`0.15 <= peak < 0.55`) are smoothly boosted to `0.55` while preserving L/R symmetry; out-of-bounds torso coordinates are not artificially boosted.
+6. **Dedicated accessory isolation:** head-only topologies (`Tactal`) silence packets where `zone_hint != Head`, and arm-only topologies (`Tactosy`) isolate packets targeting that arm.
+7. **Peripheral vest fallback:** on vest-only hardware without sleeves/head/foot accessories, `Arm`/`Hand`/`Head`/`Feet` packets gracefully spill onto the nearest torso actuators (with `WeaponRecoil` arm cues clamped to upper-chest `Y ∈ [0.40, 0.85]`).
 
 > If a player later wears a vest with dedicated **side rib actuators**, a pure vector `(ux = 1.0, y = 0.2, uz = 0.0)` fires those side actuators directly without requiring any update to your mod.
 
@@ -216,7 +219,7 @@ This eliminates 90% of headset debugging over swapped left/right directions.
 
 ## 7. Determining `zone_hint` for Exact Point-Contact Hits
 
-When you have an exact contact point on the body (such as a sword strike on an arm in *Blade & Sorcery*), scale `localDelta / (0.25, halfH, 0.15)` and apply these exact threshold rules (from `TcsVector3.DetermineZoneHint()`):
+When you have an exact contact point on the body (such as a sword strike on an arm in *Blade & Sorcery*), scale `localDelta / (0.25, halfH, 0.15)` (note that `TcsCoordinateSystem.CalculateTCS` pre-clamps `Z` to `[-1.0 .. 1.0]` for all zones before classification) and apply these exact threshold rules (from `TcsVector3.DetermineZoneHint()`):
 
 1. `Y > 1.0` -> `Head (1)`
 2. `Y < -1.0` -> `Feet (6)`
@@ -224,7 +227,7 @@ When you have an exact contact point on the body (such as a sword strike on an a
 4. `X > 1.0` -> `ArmRight (3)`
 5. `X <= -1.8` -> `HandLeft (4)`
 6. `X < -1.0` -> `ArmLeft (2)`
-7. otherwise -> `Torso (0)` *(clamp `X, Y, Z` to `[-1.0 .. 1.0]`)*
+7. otherwise -> `Torso (0)` *(clamp `X` and `Y` to `[-1.0 .. 1.0]`)*
 
 ---
 

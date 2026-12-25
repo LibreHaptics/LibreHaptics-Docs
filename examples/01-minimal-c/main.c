@@ -1,7 +1,7 @@
 /*
- * Przykład 01 — Minimalny klient LibreHaptics w C11 (ABI v1.1+)
- * Tryby: --self-test | --demo | --parity-hex
- * Licencja: MIT OR Apache-2.0
+ * Example 01 - Minimal LibreHaptics client in C11 (ABI v1.1+)
+ * Modes: --self-test | --demo | --parity-hex | --penetration-hex
+ * License: MIT OR Apache-2.0
  */
 
 #include "lh_client.h"
@@ -34,17 +34,30 @@ static LH_EventPacket build_parity_packet(void) {
     return pkt;
 }
 
+static LH_EventPacket build_penetration_parity_packet(void) {
+    LH_EventPacket pkt = lh_make_penetration(
+        LH_BUS_CRITICAL_IMPACT,
+        LH_ZONE_TORSO,
+        (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
+        0.25f, 0.25f, 1.0f,
+        0.0f, 0.0f, -1.0f,
+        0.75f, 1.0f, 0.25f
+    );
+    pkt.sequence_id = 43u;
+    return pkt;
+}
+
 static int run_demo(const char *host, uint16_t port) {
     LH_Client c;
     if (!lh_client_init(&c, host, port)) {
-        fprintf(stderr, "Nie udalo sie zainicjalizowac gniazda UDP.\n");
+        fprintf(stderr, "Failed to initialize UDP socket.\n");
         return 1;
     }
 
-    /* 1. Ogłoszenie aktywnej gry (auto-przełączanie packs/minimal-c-demo) */
+    /* 1. Announce active game (auto-switches packs/minimal-c-demo) */
     lh_client_send_set_active_game(&c, "minimal-c-demo");
 
-    /* 2. Pojedyncze trafienie w prawą klatkę (z jawną flagą PreferEms) */
+    /* 2. Single hit on the right chest (with explicit PreferEms flag) */
     LH_EventPacket hit = lh_make_parametric(
         LH_BUS_CRITICAL_IMPACT,
         LH_ZONE_TORSO,
@@ -56,7 +69,18 @@ static int run_demo(const char *host, uint16_t port) {
     );
     lh_client_send(&c, hit);
 
-    /* 3. Batch 2-pakietowy (128 B): strzał z pistoletu (ramię EMS + bark ERM) */
+    /* 3. Through-torso ballistic penetration (C.2 Trajectory) */
+    LH_EventPacket pen = lh_make_penetration(
+        LH_BUS_CRITICAL_IMPACT,
+        LH_ZONE_TORSO,
+        (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
+        0.25f, 0.25f, 1.0f,
+        0.0f, 0.0f, -1.0f,
+        0.85f, 1.10f, 0.20f
+    );
+    lh_client_send(&c, pen);
+
+    /* 4. 2-packet batch (128 B): pistol shot (arm EMS + shoulder ERM) */
     uint32_t usp_hash = lh_fnv1a_hash("USP");
     LH_EventPacket batch[2];
     batch[0] = lh_make_parametric(
@@ -75,7 +99,7 @@ static int run_demo(const char *host, uint16_t port) {
     );
     lh_client_send_batch(&c, batch, 2u);
 
-    /* 4. Efekt ciągły (ReplaceByHash | Sustained) i jego zatrzymanie (StopByHash) */
+    /* 5. Continuous effect (ReplaceByHash | Sustained) and its stop frame (StopByHash) */
     uint32_t beam_hash = lh_fnv1a_hash("LaserBeam");
     LH_EventPacket beam = lh_make_parametric(
         LH_BUS_WEAPON_RECOIL, LH_ZONE_ARM_RIGHT,
@@ -87,21 +111,42 @@ static int run_demo(const char *host, uint16_t port) {
     lh_client_send(&c, beam);
     lh_client_send_stop_by_hash(&c, beam_hash);
 
-    printf("[C11 demo] Wyslano %llu pakietow (bledy: %llu) na %s:%u\n",
+    printf("[C11 demo] Sent %llu packet(s) (errors: %llu) to %s:%u\n",
            (unsigned long long)c.tx_packets, (unsigned long long)c.tx_errors, host, (unsigned)port);
     lh_client_shutdown(&c);
     return 0;
 }
 
-#if !defined(_WIN32)
-static int run_self_test(void) {
-    /* 1. Wektory kontrolne FNV-1a */
+static int run_pure_checks(void) {
+    /* 1. Canonical FNV-1a test vectors */
     if (lh_fnv1a_hash(NULL) != 0u || lh_fnv1a_hash("") != 0u) return 10;
     if (lh_fnv1a_hash("Flashlight") != 0xE7060113u) return 11;
     if (lh_fnv1a_hash("FLASHLIGHT") != 0xE7060113u) return 12;
     if (lh_fnv1a_hash("Shotgun2x")  != 0x850757E7u) return 13;
 
-    /* 2. Otwieramy lokalny odbiornik UDP na losowym porcie 127.0.0.1:0 */
+    /* 2. NaN / Infinity sanitization and Penetration flag stripping in C.1 */
+    LH_EventPacket safe = lh_make_parametric(
+        LH_BUS_ENVIRONMENT, LH_ZONE_TORSO, (uint16_t)(LH_FLAG_SUPPRESS_EMS | LH_FLAG_PENETRATION),
+        NAN, INFINITY, -INFINITY, 99.0f, -5.0f, 5.0f, 1.0f, 999.0f, 0.0f, LH_WAVE_NOISE, 0u);
+    if (!lh_is_finite_f(safe.entry_pos[0]) || safe.spread_radius != 2.50f || safe.payload.synth.energy != 0.0f) return 60;
+    if ((safe.flags & LH_FLAG_PENETRATION) != 0u) return 61;
+
+    /* 3. C.2 Penetration packet invariants (bytes 0x38..0x3F must be strictly 0) */
+    LH_EventPacket pen = build_penetration_parity_packet();
+    const uint8_t *pb = (const uint8_t *)&pen;
+    if ((pen.flags & LH_FLAG_PENETRATION) == 0u) return 62;
+    for (int i = 0x38; i < LH_PACKET_SIZE_BYTES; ++i) {
+        if (pb[i] != 0u) return 63;
+    }
+    return 0;
+}
+
+#if !defined(_WIN32)
+static int run_self_test(void) {
+    int rc = run_pure_checks();
+    if (rc != 0) return rc;
+
+    /* Open a local UDP receiver on an ephemeral port (127.0.0.1:0) */
     int rx = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (rx < 0) return 20;
 
@@ -133,35 +178,62 @@ static int run_self_test(void) {
         return 23;
     }
 
-    /* 3. Test ramki SetActiveGame */
-    if (!lh_client_send_set_active_game(&c, "minimal-c-test")) return 30;
-    uint8_t buf[256];
-    ssize_t n = recv(rx, buf, sizeof(buf), 0);
-    if (n != 64 || buf[0x0D] != LH_PAYLOAD_CONTROL || buf[0x24] != LH_CONTROL_SET_ACTIVE_GAME) return 31;
-    if (memcmp(&buf[0x28], "minimal-c-test", 14) != 0) return 32;
+    int err = 0;
+    uint8_t buf[640];
+    ssize_t n;
 
-    /* 4. Test kanonicznego pakietu 64 B */
-    LH_EventPacket parity = build_parity_packet();
-    if (!lh_client_send(&c, parity)) return 40;
+    /* 3. Test SetActiveGame control frame */
+    if (!lh_client_send_set_active_game(&c, "minimal-c-test")) { err = 30; goto cleanup; }
     n = recv(rx, buf, sizeof(buf), 0);
-    if (n != 64 || buf[0x08] != 42 || buf[0x10] != 0x11 || buf[0x3C] != 0x13 || buf[0x3F] != 0xE7) return 41;
+    if (n != 64 || buf[0x0D] != LH_PAYLOAD_CONTROL || buf[0x24] != LH_CONTROL_SET_ACTIVE_GAME) { err = 31; goto cleanup; }
+    if (memcmp(&buf[0x28], "minimal-c-test", 14) != 0) { err = 32; goto cleanup; }
 
-    /* 5. Test ramki StopByHash */
-    if (!lh_client_send_stop_by_hash(&c, 0x850757E7u)) return 50;
+    /* 4. Test canonical 64 B C.1 parity packet */
+    {
+        LH_EventPacket parity = build_parity_packet();
+        if (!lh_client_send(&c, parity)) { err = 40; goto cleanup; }
+        n = recv(rx, buf, sizeof(buf), 0);
+        if (n != 64 || buf[0x08] != 42 || buf[0x10] != 0x11 || buf[0x3C] != 0x13 || buf[0x3F] != 0xE7) { err = 41; goto cleanup; }
+    }
+
+    /* 5. Test canonical 64 B C.2 Penetration packet */
+    {
+        LH_EventPacket pen = build_penetration_parity_packet();
+        if (!lh_client_send(&c, pen)) { err = 45; goto cleanup; }
+        n = recv(rx, buf, sizeof(buf), 0);
+        if (n != 64 || buf[0x08] != 43 || buf[0x10] != 0x15) { err = 46; goto cleanup; }
+        for (int i = 0x38; i < 64; ++i) {
+            if (buf[i] != 0u) { err = 47; goto cleanup; }
+        }
+    }
+
+    /* 6. Test StopByHash control frame + hash==0 guard */
+    if (lh_client_send_stop_by_hash(&c, 0u)) { err = 49; goto cleanup; }
+    if (!lh_client_send_stop_by_hash(&c, 0x850757E7u)) { err = 50; goto cleanup; }
     n = recv(rx, buf, sizeof(buf), 0);
-    if (n != 64 || buf[0x0D] != LH_PAYLOAD_CONTROL || buf[0x24] != LH_CONTROL_STOP_BY_HASH) return 51;
-    if (buf[0x3C] != 0xE7 || buf[0x3D] != 0x57 || buf[0x3E] != 0x07 || buf[0x3F] != 0x85) return 52;
+    if (n != 64 || buf[0x0D] != LH_PAYLOAD_CONTROL || buf[0x24] != LH_CONTROL_STOP_BY_HASH) { err = 51; goto cleanup; }
+    if (buf[0x3C] != 0xE7 || buf[0x3D] != 0x57 || buf[0x3E] != 0x07 || buf[0x3F] != 0x85) { err = 52; goto cleanup; }
 
-    /* 6. Test sanityzacji NaN / Infinity */
-    LH_EventPacket safe = lh_make_parametric(
-        LH_BUS_ENVIRONMENT, LH_ZONE_TORSO, LH_FLAG_SUPPRESS_EMS,
-        NAN, INFINITY, -INFINITY, 99.0f, -5.0f, 5.0f, 1.0f, 999.0f, 0.0f, LH_WAVE_NOISE, 0u);
-    if (!isfinite(safe.entry_pos[0]) || safe.spread_radius != 2.50f || safe.payload.synth.energy != 0.0f) return 60;
+    /* 7. Test auto-chunked batch (>8 packets -> 512 B + 64 B) */
+    {
+        LH_EventPacket many[9];
+        for (int i = 0; i < 9; ++i) {
+            many[i] = lh_make_parametric(
+                LH_BUS_UI_FEEDBACK, LH_ZONE_TORSO, LH_FLAG_SUPPRESS_EMS,
+                0.0f, 0.2f, 1.0f, 0.3f, 0.4f, 0.5f, 120.0f, 0.0f, 80.0f, LH_WAVE_SINE, 0u);
+        }
+        if (!lh_client_send_batch(&c, many, 9u)) { err = 70; goto cleanup; }
+        ssize_t n1 = recv(rx, buf, sizeof(buf), 0);
+        ssize_t n2 = recv(rx, buf, sizeof(buf), 0);
+        if (n1 != 512 || n2 != 64) { err = 71; goto cleanup; }
+    }
 
+    printf("[OK] C11 self-test PASSED (ABI=64B C.1+C.2, FNV-1a, Control, chunked batch, loopback UDP port=%u)\n", (unsigned)port);
+
+cleanup:
     lh_client_shutdown(&c);
     close(rx);
-    printf("[OK] C11 self-test PASSED (ABI=64B, FNV-1a, Control, NaN guard, loopback UDP port=%u)\n", (unsigned)port);
-    return 0;
+    return err;
 }
 #endif
 
@@ -171,12 +243,20 @@ int main(int argc, char **argv) {
         print_hex64(&p);
         return 0;
     }
+    if (argc >= 2 && strcmp(argv[1], "--penetration-hex") == 0) {
+        LH_EventPacket p = build_penetration_parity_packet();
+        print_hex64(&p);
+        return 0;
+    }
     if (argc >= 2 && strcmp(argv[1], "--self-test") == 0) {
 #if !defined(_WIN32)
         return run_self_test();
 #else
-        printf("Loopback --self-test w tym przykladzie jest dla POSIX.\n");
-        return 0;
+        int rc = run_pure_checks();
+        if (rc == 0) {
+            printf("[OK] C11 pure self-test PASSED (loopback socket check is POSIX-only)\n");
+        }
+        return rc;
 #endif
     }
     const char *host = (argc >= 3) ? argv[2] : LH_DEFAULT_HOST;

@@ -35,7 +35,7 @@ Never mix debouncer state, TCS projection math, and packet assembly directly ins
 
 - **C / C++:** allocate `LH_EventPacket pkt[8]` on the **stack**; zero `malloc`/`new`/`std::string` inside `ProcessWeaponFire` or `ProcessDamage`.
 - **C#:** keep **one preallocated buffer** `byte[64 * 8]` inside the transport object (see `sdk/csharp/LhClient.cs`). Never do `new UdpClient()` or `new byte[64]` per hit; GC spikes in VR cause visible frame drops.
-- **Java:** keep one preallocated `ByteBuffer.allocateDirect(64 * 8).order(ByteOrder.LITTLE_ENDIAN)` (reuse with `clear()` / `flip()`), and call `LhClient` only from the single client thread.
+- **Java:** keep preallocated direct ByteBuffers (reuse with `clear()` / `flip()`, see `sdk/java/LhClient.java`), and keep multi-call batch sequences on the client thread to avoid interleaving.
 
 ---
 
@@ -100,8 +100,9 @@ Game physics (ragdoll collisions, hits originating at the exact player position 
 
 ## 9. `Sustained` Effect Pitfalls (`100 ms` Watchdog)
 
-If you send a packet with `LH_FLAG_SUSTAINED` and fail to send another refresh frame within **`100 ms`**, `SafetyGuard` rightly assumes the mod stalled and kills the voice.
+If you send a packet with `LH_FLAG_SUSTAINED` and fail to send another refresh frame within **`100 ms`**, `SafetyGuard` rightly assumes the mod stalled and **zeroes ALL actuator gains and disables EMS across ALL connected hardware bridges on every tick** (silencing concurrent one-shot effects too!) until either a fresh packet arrives (`NotifyPacketReceived`) or all sustained voices expire.
 - Refresh `Sustained` effects every **30-50 ms** (20-33 Hz, giving a comfortable margin below `100 ms`).
+- **Always** send `Control.StopByHash` as soon as the continuous action stops, pauses, or ends.
 - **Do NOT** set `Sustained` on normal one-shot effects (gunshots, explosions, impacts, heartbeat). One-shot effects have a finite `decay_ms` and expire naturally on their own.
 
 ---

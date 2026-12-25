@@ -1,10 +1,10 @@
-# Przykład 04 — Java 17 (Minecraft / QuestCraft / Vivecraft — Fabric)
+# Example 04: Java 17 (Minecraft / QuestCraft / Vivecraft - Fabric)
 
-Zawiera:
-1. **`Main.java`** — uruchamialny przykład Java 17 korzystający z [`sdk/java/LhClient.java`](../../sdk/java/LhClient.java), z projekcją współrzędnych **Minecraft (prawoskrętny `Y-up`, `yaw=0° → +Z` Południe)** na czysty cylinder TCS, obsługą obrażeń, bloku tarczą, naciągu łuku (`ReplaceByHash | Sustained` + `StopByHash`) i testem loopback UDP.
-2. **`FabricModTemplate.java.example`** — gotowy szablon `ClientModInitializer` dla moda Fabric (`"environment": "client"`).
+Contains:
+1. **`Main.java`**: runnable Java 17 example using [`sdk/java/LhClient.java`](../../sdk/java/LhClient.java), demonstrating **Minecraft (right-handed `Y-up`, `yaw=0° -> +Z` South)** coordinate projection onto the pure TCS torso cylinder, damage handling, shield blocks, bow draw (`ReplaceByHash | Sustained` + `StopByHash`), and loopback UDP tests.
+2. **`FabricModTemplate.java.example`**: ready-to-adapt `ClientModInitializer` template for a Fabric client mod (`"environment": "client"`).
 
-## Kompilacja i uruchomienie
+## Building and Running
 
 ```bash
 mkdir -p /tmp/lh_java
@@ -12,4 +12,5 @@ javac -d /tmp/lh_java sdk/java/LhClient.java examples/04-java-fabric/Main.java
 java -cp /tmp/lh_java Main --self-test
 java -cp /tmp/lh_java Main --demo
 java -cp /tmp/lh_java Main --parity-hex
+java -cp /tmp/lh_java Main --penetration-hex
 ```

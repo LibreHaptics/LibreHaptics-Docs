@@ -1,19 +1,19 @@
 {
   "pack_id": "mygame-enhanced-erm",
-  "name": "MyGame — Enhanced ERM & EMS Pack",
+  "name": "MyGame - Enhanced ERM & EMS Pack",
   "version": "1.0.0",
   "author": "LibreHaptics Community",
-  "description": "Przykładowa paczka nadpisująca: mocniejszy odrzut M3Shotgun (EMS + ERM) oraz wyciszenie Footstep.",
+  "description": "Sample override pack: multi-zone M3Shotgun recoil (EMS + ERM), directional DamageBullet live-inherit override, and muted Footstep cue.",
   "target_game_id": "standalone-MyGame",
   "min_lh_version": "1.1.0",
-  "github_repository": "LibreHaptics/LibreHaptics-Modding-Docs",
+  "github_repository": "LibreHaptics/LibreHaptics-Docs",
   "dependencies": [],
   "created_at": "2026-12-05T12:00:00Z",
-  "effect_count": 2,
+  "effect_count": 3,
   "supported_hardware": [
     "truegear_me02",
     "bhaptics_x40",
     "bhaptics_x16"
   ],
-  "checksum_sha256": ""
+  "checksum_sha256": "340454ef3a3f9f84ba5c997168be6ceff36e4acb8ffb8d4bb5fb6c4e948b4e64"
 }

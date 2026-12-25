@@ -1,12 +1,14 @@
 # 08. Game Integration Paths
 
-How you extract gameplay events depends entirely on the game's engine and platform. At the end of **every** path below, you always do the exact same thing: pack 64 bytes and send UDP to `127.0.0.1:19800` (or Dual-Transport SHM + UDP on Desktop).
+How you extract gameplay events depends entirely on the game's engine and platform. At the end of **every** path below, you always do the exact same thing: pack 64 bytes and send UDP to `127.0.0.1:19800` (or 3-tier Dual-Transport on Desktop: native Windows/Linux 128 KB SHM -> Steam Proton `Z:\dev\shm\librehaptics_loom_v1` -> non-blocking UDP).
 
 ---
 
 ## A. Native Open-Source C/C++ Ports (Android NDK / PC)
 
-**Reference examples:** `standalone-CSVR` (GoldSrc), `standalone-Lambda1VR` (Xash3D), `standalone-Doom3Quest` (idTech 4), `standalone-PreyVR`, `standalone-JKXR` (OpenJK / Quake 3), `pc-HL2VR` (Source Engine).
+**Reference examples:** `standalone-CSVR` (GoldSrc), `standalone-Lambda1VR` (Xash3D), `standalone-Doom3Quest` (idTech 4), `standalone-PreyVR`, `standalone-JKXR` (OpenJK / Quake 3), `standalone-GT2VR` (Gran Turismo 2 VR sim racing).
+
+*(For PC Source Engine games that support native addon plugins without replacing game binaries, see `pc-HL2VR`: a clean-room 32-bit Windows `IServerPluginCallbacks` addon DLL in `hlvr/addons/librehaptics.dll` + `librehaptics.vdf` with 3 manifests covering HL2VR Base, Ep1, and Ep2, and 3-tier Windows/Proton SHM + UDP transport.)*
 
 ### Recommended Architecture
 1. **Avoid modifying engine/server submodules** when possible: hook on the client side (such as `libclient.so` or a native client addon) to preserve multiplayer compatibility and simplify upstream updates.
@@ -23,7 +25,9 @@ How you extract gameplay events depends entirely on the game's engine and platfo
 
 ## B. Unity Mono and IL2CPP Games (C#)
 
-**Reference examples:** `mod-BladeAndSorcery` (native game SDK, PCVR + Quest Nomad), and for games without a built-in mod API: **BepInEx** (PCVR), **MelonLoader** (PCVR), **LemonLoader** (Quest).
+**Reference examples:** `mod-BladeAndSorcery` (pure native ThunderRoad game SDK with **zero Harmony**, PCVR + Quest Nomad, 3-tier transport: Win/Proton SHM -> Socket UDP -> Quest IL2CPP `AndroidJavaObject`), and for games without a built-in mod API: **BepInEx** (PCVR), **MelonLoader** (PCVR), **LemonLoader** (Quest).
+
+*(Packaging note for Meta Quest: on Horizon OS v63+, Android restricts SAF writes into `/sdcard/Android/data/`, so both `mod-BladeAndSorcery` and `mod-Minecraft` use `install.mode: "in_game_mod_manager"` on Quest while keeping one-click installation on Desktop PCVR.)*
 
 ### Getting Started
 1. **Inspect game binaries:**
@@ -63,8 +67,8 @@ For Quest games modded via **Scotland2** (such as *Beat Saber* or *Gorilla Tag*)
 1. Copy [`sdk/java/LhClient.java`](../sdk/java/LhClient.java) (Java 17+, zero external dependencies, non-blocking `DatagramChannel`, `ByteOrder.LITTLE_ENDIAN` `ByteBuffer`).
 2. Declare `"environment": "client"` in `fabric.mod.json` so the mod works on public multiplayer servers too.
 3. In `ClientModInitializer.onInitializeClient()`, create `LhClient`, call `lh.sendSetActiveGame("mod-Minecraft")`, register `ClientTickEvents.END_CLIENT_TICK` (heartbeat, underwater oxygen, rain), and add lightweight **Mixins** for immediate events (directional damage, shield block, bow shot, explosion, lightning).
-4. **Never use `synchronized` or blocking network calls on the client render thread**, and call `LhClient` only from the client thread (`MinecraftClient.execute(...)`), as its reusable batch buffer is single-threaded.
-5. On Meta Quest, `/sdcard/Android/data/com.qcxr.qcxr/...` requires **SAF (`"requiresSaf": true`)** in `librehaptics-mod.json` (see [Chapter 11](11-packaging-manifest-and-catalog.md)).
+4. **Never use `synchronized` or blocking network calls on the client render thread**, and prefer calling `LhClient` from the client thread (`MinecraftClient.execute(...)`) so multi-call `beginBatch`/`add*`/`flushBatch` sequences do not interleave (individual send methods are synchronized internally in `sdk/java/LhClient.java`).
+5. **Meta Quest packaging (`mod-Minecraft`):** On Horizon OS v63+, Android restricts SAF writes into `/sdcard/Android/data/com.qcxr.qcxr/...`, so `mod-Minecraft` uses `install.mode: "in_game_mod_manager"` (QuestCraft's built-in Modrinth manager or manual GitHub JAR) on Quest while offering one-click `.jar` installs on Desktop PCVR/Flat. For Android 13-14 paths where SAF is still permitted, LibreHaptics Player continues to support `"requiresSaf": true` in `librehaptics-mod.json` (see [Chapter 11](11-packaging-manifest-and-catalog.md)).
 
 **Ready example + Fabric template:** [`examples/04-java-fabric/`](../examples/04-java-fabric/README.md).
 
@@ -90,11 +94,13 @@ Many games (including titles with **anti-cheat**, where DLL injection is strictl
 - **UDP Telemetry:** racing and flight simulators (*Assetto Corsa*, *DiRT Rally*, *DCS World*, *MSFS*, *ETS2*).
 - **Log / Journal APIs:** e.g. *Elite Dangerous* (Journal JSON).
 
-With this approach you write a **small standalone bridge** (Python, C#, or C++) that:
+> **Built-in CS2 GSI Bridge (`LibreHaptics Player Desktop v0.6.0`):** For *Counter-Strike 2*, Desktop Player already bundles a loopback HTTP GSI receiver (`Cs2GsiBridgeService` on `127.0.0.1:3000`, default auth token `LIBREHAPTICS_CS2_TOKEN`, enabled in *Settings -> Auto-start Counter-Strike 2 GSI bridge*). `pc-CS2` deploys `gamestate_integration_librehaptics.cfg` into `game/csgo/cfg` and also ships an optional standalone C# bridge (`LibreHaptics.Cs2Gsi`) using Dual-Transport 128 KB SHM + UDP `127.0.0.1:19800`.
+
+For other telemetry-driven games, write a **small standalone bridge** (Python, C#, or C++) that:
 1. Receives game state snapshots (JSON / UDP packets).
 2. Diffs current state against the **previous snapshot** (`prevHealth - health = dmg`, `prevAmmo - ammo = shotsFired`, `flashed` spike, reset on new round).
 3. Always **updates `prev*` variables at the end of every step** (a classic bug when forgotten!).
-4. Sends 64-byte `LH_EventPacket` frames to `127.0.0.1:19800`.
+4. Sends 64-byte `LH_EventPacket` frames to `127.0.0.1:19800` (or Dual-Transport SHM + UDP on Desktop).
 
 > **Anti-cheat safety:** Official telemetry APIs (GSI, Sim UDP) are 100% safe. **Never** inject DLLs or read process memory in games protected by VAC, EAC, BattlEye, or Vanguard!
 

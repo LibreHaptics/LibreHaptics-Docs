@@ -1,6 +1,6 @@
-// Przykład 04 — Java 17 + projekcja Minecraft (RH Y-up, yaw=0 -> +Z Południe) -> TCS
-// Tryby: --self-test | --demo | --parity-hex
-// Licencja: MIT OR Apache-2.0
+// Example 04 - Java 17 + Minecraft projection (RH Y-up, yaw=0 -> +Z South) -> TCS
+// Modes: --self-test | --demo | --parity-hex | --penetration-hex
+// License: MIT OR Apache-2.0
 
 import org.librehaptics.sdk.LhClient;
 
@@ -13,8 +13,8 @@ import java.nio.ByteOrder;
 public final class Main {
 
     /**
-     * Projekcja współrzędnych Minecrafta (RH Y-up, yaw=0° -> +Z Południe, yaw=+90° -> -X Zachód)
-     * na czysty cylinder torsu TCS (X: -L/+R, Y: -dół/+góra, Z: -plecy/+klatka).
+     * Projects Minecraft coordinates (RH Y-up, yaw=0 deg -> +Z South, yaw=+90 deg -> -X West)
+     * onto the pure TCS torso cylinder (X: -L/+R, Y: -down/+up, Z: -back/+chest).
      */
     static float[] projectMinecraftToTcs(double dx, double dy, double dz, float yawDeg) {
         double rad = Math.toRadians(yawDeg);
@@ -45,13 +45,26 @@ public final class Main {
         return buf.array();
     }
 
+    private static byte[] buildPenetrationParityBytes() {
+        ByteBuffer buf = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+        LhClient.writePenetration(
+                buf, 0, 0L, 43,
+                LhClient.BUS_CRITICAL_IMPACT,
+                LhClient.ZONE_TORSO,
+                LhClient.FLAG_ACTIVE_BRAKING | LhClient.FLAG_PREFER_EMS,
+                0.25f, 0.25f, 1.0f,
+                0.0f, 0.0f, -1.0f,
+                0.75f, 1.0f, 0.25f);
+        return buf.array();
+    }
+
     private static int runSelfTest() throws Exception {
-        // 1. Wektory kontrolne FNV-1a
+        // 1. Canonical FNV-1a test vectors
         if (LhClient.fnv1a32(null) != 0 || LhClient.fnv1a32("") != 0) return 10;
         if (LhClient.fnv1a32("Flashlight") != 0xE7060113) return 11;
         if (LhClient.fnv1a32("Shotgun2x")  != 0x850757E7) return 12;
 
-        // 2. Projekcja Minecraft: yaw = 0° (Południe = +Z, prawo = Zachód = -X!)
+        // 2. Minecraft projection: yaw = 0 deg (South = +Z, right = West = -X!)
         float[] front = projectMinecraftToTcs(0, 0, 5, 0f);
         float[] back  = projectMinecraftToTcs(0, 0, -5, 0f);
         float[] right = projectMinecraftToTcs(-5, 0, 0, 0f);
@@ -59,7 +72,7 @@ public final class Main {
         if (Math.abs(front[2] - 1.0f) > 0.01f || Math.abs(back[2] + 1.0f) > 0.01f) return 20;
         if (Math.abs(right[0] - 1.0f) > 0.01f || Math.abs(left[0] + 1.0f) > 0.01f) return 21;
 
-        // yaw = 90° (Zachód = -X, prawo = Północ = -Z!)
+        // yaw = 90 deg (West = -X, right = North = -Z!)
         float[] right90 = projectMinecraftToTcs(0, 0, -5, 90f);
         if (Math.abs(right90[0] - 1.0f) > 0.01f || Math.abs(right90[2]) > 0.01f) return 22;
 
@@ -71,17 +84,18 @@ public final class Main {
             DatagramPacket dp = new DatagramPacket(raw, raw.length);
 
             try (LhClient lh = new LhClient("127.0.0.1", port)) {
-                if (!lh.sendSetActiveGame("mod-Minecraft")) return 30;
-                rx.receive(dp);
-                if (dp.getLength() != 64 || raw[0x0D] != LhClient.PAYLOAD_CONTROL) return 31;
-
-                // Blok tarczą (batch 2-pakietowy: lewe ramię EMS + lewa klatka wibro)
+                // Verify interleaved single send does NOT clobber an uncommitted batch
                 int shieldHash = LhClient.fnv1a32("ShieldBlock");
                 lh.beginBatch();
                 lh.addParametric(LhClient.BUS_WEAPON_RECOIL, LhClient.ZONE_ARM_LEFT,
                         LhClient.FLAG_ACTIVE_BRAKING | LhClient.FLAG_PREFER_EMS,
                         -1.40f, 0.35f, 0.25f, 0.35f,
                         0.88f, 0.96f, 125f, -45f, 90f, LhClient.WAVE_SQUARE, shieldHash);
+
+                if (!lh.sendSetActiveGame("mod-Minecraft")) return 30;
+                rx.receive(dp);
+                if (dp.getLength() != 64 || raw[0x0D] != LhClient.PAYLOAD_CONTROL) return 31;
+
                 lh.addParametric(LhClient.BUS_WEAPON_RECOIL, LhClient.ZONE_TORSO,
                         LhClient.FLAG_SUPPRESS_EMS,
                         -0.45f, 0.45f, 0.90f, 0.55f,
@@ -90,22 +104,40 @@ public final class Main {
                 rx.receive(dp);
                 if (dp.getLength() != 128) return 33;
 
-                // Zatrzymanie efektu naciągu łuku
-                if (!lh.sendStopByHash(LhClient.fnv1a32("BowDraw"))) return 34;
+                // Test C.2 Penetration send
+                if (!lh.sendPenetration(LhClient.BUS_CRITICAL_IMPACT, LhClient.ZONE_TORSO,
+                        LhClient.FLAG_ACTIVE_BRAKING | LhClient.FLAG_PREFER_EMS,
+                        0.25f, 0.25f, 1.0f, 0.0f, 0.0f, -1.0f, 0.75f, 1.0f, 0.25f)) return 34;
                 rx.receive(dp);
-                if (dp.getLength() != 64 || raw[0x24] != LhClient.CONTROL_STOP_BY_HASH) return 35;
+                if (dp.getLength() != 64 || (raw[0x10] & 0xFF) != 0x15) return 35;
+                for (int i = 0x38; i < 64; i++) {
+                    if (raw[i] != 0) return 36;
+                }
+
+                // Stop continuous bow draw effect + hash==0 guard
+                if (lh.sendStopByHash(0)) return 37;
+                if (!lh.sendStopByHash(LhClient.fnv1a32("BowDraw"))) return 38;
+                rx.receive(dp);
+                if (dp.getLength() != 64 || raw[0x24] != LhClient.CONTROL_STOP_BY_HASH) return 39;
             }
-            System.out.println("[OK] Java 17 self-test PASSED (ABI=64B, Minecraft RH Y-up, batch=128B, port=" + port + ")");
+            System.out.println("[OK] Java 17 self-test PASSED (ABI=64B C.1+C.2, Minecraft RH Y-up, batch=128B, port=" + port + ")");
         }
         return 0;
     }
 
+    private static void printHex(byte[] b) {
+        StringBuilder sb = new StringBuilder(b.length * 2);
+        for (byte x : b) sb.append(String.format("%02x", x & 0xFF));
+        System.out.println(sb);
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length > 0 && "--parity-hex".equals(args[0])) {
-            byte[] b = buildParityBytes();
-            StringBuilder sb = new StringBuilder(128);
-            for (byte x : b) sb.append(String.format("%02x", x & 0xFF));
-            System.out.println(sb);
+            printHex(buildParityBytes());
+            return;
+        }
+        if (args.length > 0 && "--penetration-hex".equals(args[0])) {
+            printHex(buildPenetrationParityBytes());
             return;
         }
         if (args.length > 0 && "--self-test".equals(args[0])) {
@@ -122,7 +154,7 @@ public final class Main {
                     tcs[0], tcs[1], tcs[2], 0.42f,
                     0.85f, 0.90f, 130f, -45f, 115f, LhClient.WAVE_SINE,
                     LhClient.fnv1a32("DamageProjectile"));
-            System.out.println("[Java demo] Wyslano " + lh.getPacketsSent() + " pakietow na " + host + ":" + port);
+            System.out.println("[Java demo] Sent " + lh.getPacketsSent() + " packet(s) to " + host + ":" + port);
         }
     }
 }
