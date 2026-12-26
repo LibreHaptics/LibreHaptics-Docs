@@ -191,18 +191,38 @@ For repositories inside (or modeled after) the `LibreHaptics` organization, shar
 
 ## 5. Submit Your Mod to the Official `LibreHaptics-Catalog`
 
-1. Fork [`LibreHaptics/LibreHaptics-Catalog`](https://github.com/LibreHaptics/LibreHaptics-Catalog).
-2. Add your entry to the `modRepositories` array in `sources.json` *(forked upstream ports typically use `"branch": "librehaptics"` instead of `"main"`; `sources.json` also supports `packRepositories` for `.lhfxpack` indexes and `federatedManifests`)*.
-   - For `packRepositories`, the referenced index file (default `librehaptics-packs.json`) is a JSON object containing a `"games"` or `"packs"` array of Schema v3 entries; `build_catalog.py` resolves each entry's `assetPattern` steps against that pack repository's latest GitHub Release.
+`LibreHaptics-Catalog` separates official organization repositories from third-party community mods in `sources.json`:
+- **`modRepositories`:** reserved strictly for official repositories under `LibreHaptics/*` (auto-synced from their latest GitHub Release).
+- **`communityRepositories`:** third-party mod repositories pinned to an exact release `tag`, a 40-character `commit` SHA (for an immutable `librehaptics-mod.json`), and a `sha256` map for every downloaded release asset.
+- **`packRepositories`:** `.lhfxpack` index repositories (for example `LibreHaptics/LibreHaptics-Packs`, default index file `librehaptics-packs.json`).
+
+### How to Submit a Community Mod
+
+1. Publish your mod source code in a **public GitHub repository** with an **OSI-approved license** (required for `install.mode: "auto"`; closed-source or non-OSI mods may use `install.mode: "manual"` or `"in_game_mod_manager"` without auto-downloaded binaries).
+2. Publish your release binaries and `.sha256` files as a **GitHub Release** under a version tag (e.g. `v1.0.0` or `v0.1.0-beta`).
+3. Generate a pinned `communityRepositories` entry with the read-only catalog helper (run inside your fork of `LibreHaptics-Catalog`):
+   ```bash
+   python3 -B scripts/build_catalog.py --inspect-community YourHandle/mod-YourGame@v1.0.0
+   ```
+   *(Pass `--manifest-path path/to/file.librehaptics-mod.json` if your manifest is not at the repository root.)*
+4. Add the generated entry to **`communityRepositories`** in `sources.json`:
    ```json
    {
      "repo": "YourHandle/mod-YourGame",
-     "branch": "main",
-     "manifestPath": "librehaptics-mod.json"
+     "tag": "v1.0.0",
+     "commit": "<40-character commit SHA>",
+     "manifestPath": "librehaptics-mod.json",
+     "maturity": "stable",
+     "sha256": {
+       "YourMod-1.0.0.zip": "<64-character hex SHA-256>"
+     }
    }
    ```
-3. Open a **Pull Request**. PR CI runs `python3 scripts/build_catalog.py --dry-run --strict` (strictly rejecting missing releases, missing SHA-256 checksums, generic runtime names in `executableNames`, and invalid `proton` blocks).
-4. Once merged, the `Sync Catalog` GitHub Action runs automatically every 30 minutes, updates the Discord supported-games embed (`scripts/sync_discord.py`), and publishes your mod to:
+   - **Beta releases (`(BETA)` suffix):** entries with `"maturity": "beta"` (or referencing a GitHub pre-release or a version containing `-beta`, `-alpha`, or `-rc`) still appear directly in the main game feeds, with ` (BETA)` appended to their display `name` while keeping `id` unchanged so upgrading to `v1.0.0` later works seamlessly in place.
+5. Sign off your commit with DCO (`git commit -s`), modify **only** `sources.json` (never edit generated `catalog.json` / `*-games.json` / `.discord_sync_state.json` files manually), and open a **Pull Request**.
+   - PR CI runs DCO verification, blocks manual edits to generated files, runs unit tests, and executes `python3 -B scripts/build_catalog.py --dry-run --strict` (verifying OSI license for `auto`, pinned `tag`/`commit`/`sha256`, `https://github.com/<repo>/releases/download/<tag>/...` URLs, duplicate ID prevention, `uninstall` safety, generic runtime exclusion in `executableNames`, and `proton` metadata).
+6. **Updating your mod later:** automated syncs never pull moving branches or `/releases/latest` for third-party repositories. Open a small PR updating `tag`, `commit`, `maturity` (if graduating from `beta` to `stable`), and `sha256` so every new release binary is reviewed. If a previously pinned asset's SHA-256 ever changes unexpectedly, sync preserves the previous verified catalog entry and alerts maintainers immediately.
+7. Once merged, the `Sync Catalog` GitHub Action updates the Discord supported-games embed (`scripts/sync_discord.py`, with a dedicated `Community Mods` section) and publishes your mod to:
    - `standalone-games.json` *(default feed in Player Lite on Meta Quest)*,
    - `pc-games.json` *(default feed in Player Desktop on Linux & Windows - includes both `pcvr` and `pc`/`pc-flat` targets)*,
    - `pcvr-games.json`,
@@ -213,9 +233,10 @@ For repositories inside (or modeled after) the `LibreHaptics` organization, shar
 ## 6. Legal and Safety Best Practices
 
 1. **Never bundle original paid game files or assets** (e.g. `valve/`, `cstrike/`, `base/`, `Assembly-CSharp.dll`). Users must supply their own legitimate game files; use `requiredGameDataPaths` to remind them if files are missing.
-2. **Write clean-room code:** do not copy code from proprietary/source-available vendor SDKs or decompiled game sources.
-3. **Never impersonate vendor package IDs** (such as `com.bhaptics.player`).
-4. **Include a `Disclaimer` and EMS safety notice** in your mod's `README.md` (template in the [main `README.md`](../README.md#license-and-disclaimer)).
+2. **Use an OSI-approved license for auto-installed mods:** repositories using `install.mode: "auto"` in `LibreHaptics-Catalog` must be public and carry an OSI-approved license recognized by GitHub (for example `MIT`, `Apache-2.0`, `BSD-3-Clause`, `MPL-2.0`, `LGPL-3.0`, or `GPL-3.0`).
+3. **Write clean-room code:** do not copy code from proprietary/source-available vendor SDKs or decompiled game sources.
+4. **Never impersonate vendor or project package IDs** (such as `org.librehaptics.*`, `com.bhaptics.*`, `com.truegear.*`, or `com.owo.*`).
+5. **Include a `Disclaimer` and EMS safety notice** in your mod's `README.md` (template in the [main `README.md`](../README.md#license-and-disclaimer)).
 
 ---
 
