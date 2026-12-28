@@ -274,6 +274,38 @@ def _validate_artifact_list(
         if "stripTopDirectory" in step and not isinstance(step["stripTopDirectory"], bool):
             errors.append(f"{field_prefix}[{i}].stripTopDirectory must be a boolean")
 
+        if "variants" in step and step["variants"] is not None:
+            variants = step["variants"]
+            if not isinstance(variants, list):
+                errors.append(f"{field_prefix}[{i}].variants must be a list")
+            else:
+                for vi, variant in enumerate(variants):
+                    vprefix = f"{field_prefix}[{i}].variants[{vi}]"
+                    if not isinstance(variant, dict):
+                        errors.append(f"{vprefix} is not an object")
+                        continue
+                    gvs = variant.get("gameVersions")
+                    if not isinstance(gvs, list) or not gvs or not all(isinstance(v, str) and v.strip() for v in gvs):
+                        errors.append(f"{vprefix}.gameVersions must be a non-empty list of non-empty strings")
+                    if "modLoader" in variant and variant["modLoader"] is not None:
+                        if not isinstance(variant["modLoader"], str) or not variant["modLoader"].strip():
+                            errors.append(f"{vprefix}.modLoader must be a non-empty string")
+                    vfn = variant.get("fileName")
+                    if not isinstance(vfn, str) or not vfn.strip():
+                        errors.append(f"{vprefix}: missing required 'fileName'")
+                    else:
+                        _check_single_filename(vfn, f"{vprefix}.fileName", errors)
+                    vdl = variant.get("downloadUrl")
+                    _check_optional_url(vdl, f"{vprefix}.downloadUrl", errors, warns, invalid_is_error=True)
+                    if not str(vdl or "").strip() and not str(variant.get("assetPattern") or "").strip():
+                        warns.append(f"{vprefix}: missing both 'downloadUrl' and 'assetPattern'")
+                    vsha = variant.get("sha256")
+                    if vsha is not None:
+                        if not isinstance(vsha, str):
+                            errors.append(f"{vprefix}.sha256 must be a string")
+                        elif vsha.strip() and not SHA256_HEX_RE.fullmatch(vsha.strip()):
+                            errors.append(f"{vprefix}.sha256 must be a 64-character hex SHA-256 digest")
+
     return has_apk_step
 
 
